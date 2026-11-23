@@ -97,7 +97,7 @@ def filter_queryset_by_role(user, queryset):
     """Restrict requests to those visible to the user or their active delegates."""
     if not user.is_authenticated:
         return queryset.none()
-    if user.is_superuser or user.role == User.ROLE_ADMIN:
+    if user.is_superuser or user.role in (User.ROLE_ADMIN, User.ROLE_INTERNAL_AUDIT):
         return queryset
 
     visible = Q(requestor=user) | Q(logs__actor=user)

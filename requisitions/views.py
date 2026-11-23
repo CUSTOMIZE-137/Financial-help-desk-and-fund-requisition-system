@@ -5,17 +5,29 @@ from datetime import date
 from decimal import Decimal
 
 from django.conf import settings
-from django.contrib import messages
-from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
+from django.contrib import admin, messages
+from django.contrib.admin.forms import AdminAuthenticationForm
+from django.contrib.auth import (
+    REDIRECT_FIELD_NAME,
+    authenticate,
+    login,
+    logout,
+    update_session_auth_hash,
+)
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.storage import default_storage
 from django.db import connection, transaction
 from django.db.models import Count, Q
+from django.forms.forms import NON_FIELD_ERRORS
+from django.forms.utils import ErrorDict
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.templatetags.static import static
+from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import escape as xml_escape
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.text import get_valid_filename
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
@@ -26,10 +38,17 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from app.workflow import ROLE_STAGE_MAP
+from requisitions.auth_security import (
+    check_login_allowed,
+    record_failed_login,
+    record_successful_login,
+)
 from requisitions.cache import (
     get_cached_dashboard_counts,
     get_cached_requisition_pdf,
 )
+from requisitions.context_processors import resolve_canonical_origin
+from requisitions.middleware import is_preview_or_default_vercel_host
 
 from requisitions.enrollment import (
     enroll_user,
@@ -71,6 +90,107 @@ from requisitions.workflow import (
     filter_queryset_by_role,
     transition_requisition,
 )
+
+
+@require_GET
+def robots_txt_view(request):
+    """Serve robots.txt: block crawlers on preview/Vercel domains and private routes."""
+    if is_preview_or_default_vercel_host(request):
+        lines = [
+            "User-agent: *",
+            "Disallow: /",
+        ]
+    else:
+        origin = resolve_canonical_origin(request)
+        lines = [
+            "User-agent: *",
+            "Allow: /login/",
+            "Disallow: /admin/",
+            "Disallow: /api/",
+            "Disallow: /requisitions/",
+            "Disallow: /approval-queue/",
+            "Disallow: /reports/",
+            "Disallow: /users/",
+            "Disallow: /signature/",
+            "Disallow: /password-change/",
+            "Disallow: /healthz/",
+            "Disallow: /readyz/",
+            f"Sitemap: {origin}{reverse('sitemap-xml')}",
+        ]
+    return HttpResponse("\n".join(lines) + "\n", content_type="text/plain; charset=utf-8")
+
+
+@require_GET
+def sitemap_xml_view(request):
+    """Serve a valid XML sitemap for the canonical public entry point."""
+    origin = resolve_canonical_origin(request)
+    login_loc = xml_escape(f"{origin}{reverse('login')}")
+    lastmod = timezone.localdate().isoformat()
+    xml_body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        "  <url>\n"
+        f"    <loc>{login_loc}</loc>\n"
+        f"    <lastmod>{lastmod}</lastmod>\n"
+        "    <changefreq>monthly</changefreq>\n"
+        "    <priority>1.0</priority>\n"
+        "  </url>\n"
+        "</urlset>\n"
+    )
+    return HttpResponse(xml_body, content_type="application/xml; charset=utf-8")
+
+
+@require_GET
+def web_manifest_view(request):
+    """Serve the web app manifest for installable icons and theme metadata."""
+    manifest = {
+        "name": f"{getattr(settings, 'SITE_NAME', 'FinanceDesk')} — Financial Help Desk & Fund Requisition System",
+        "short_name": getattr(settings, "SITE_NAME", "FinanceDesk"),
+        "description": "Submit fund requisitions, route multi-stage approvals, track disbursements, and reconcile accountability.",
+        "start_url": "/",
+        "display": "standalone",
+        "background_color": "#faf7f0",
+        "theme_color": "#292421",
+        "icons": [
+            {
+                "src": static("images/apple-touch-icon.png"),
+                "sizes": "180x180",
+                "type": "image/png",
+            },
+            {
+                "src": static("images/favicon-32x32.png"),
+                "sizes": "32x32",
+                "type": "image/png",
+            },
+            {
+                "src": static("images/favicon-16x16.png"),
+                "sizes": "16x16",
+                "type": "image/png",
+            },
+        ],
+    }
+    return JsonResponse(manifest, content_type="application/manifest+json")
+
+
+def bad_request_view(request, exception=None):
+    """Render a helpful branded 400 Bad Request page."""
+    return render(request, "400.html", status=400)
+
+
+def permission_denied_view(request, exception=None):
+    """Render a helpful branded 403 Access Denied page."""
+    detail = str(exception) if exception else ""
+    return render(request, "403.html", {"error_detail": detail}, status=403)
+
+
+def page_not_found_view(request, exception=None):
+    """Render a helpful branded 404 Not Found page."""
+    return render(request, "404.html", {"requested_path": request.path}, status=404)
+
+
+def server_error_view(request):
+    """Render a standalone branded 500 Server Error page without querying the database."""
+    return render(request, "500.html", status=500)
 
 
 @require_GET
@@ -203,6 +323,7 @@ def internal_audit_report_view(request):
     period = request.GET.get("period", "month")
     if period not in {"month", "quarter", "year"}:
         period = "month"
+    invalid_period = False
     try:
         year = int(request.GET.get("year", today.year))
         month = int(request.GET.get("month", today.month))
@@ -210,7 +331,14 @@ def internal_audit_report_view(request):
         if not 2000 <= year <= 2100 or not 1 <= month <= 12 or not 1 <= quarter <= 4:
             raise ValueError
     except (TypeError, ValueError):
-        raise ValidationError("Report period values are invalid.")
+        invalid_period = True
+        year = today.year
+        month = today.month
+        quarter = ((today.month - 1) // 3) + 1
+        messages.error(
+            request,
+            "Invalid report period selected. Showing the current reporting period instead.",
+        )
 
     start, end = _report_period(period, year, month=month, quarter=quarter)
     requisitions = list(
@@ -275,6 +403,7 @@ def internal_audit_report_view(request):
             "month_choices": range(1, 13),
             "quarter_choices": range(1, 5),
         },
+        status=400 if invalid_period else 200,
     )
 
 
@@ -314,18 +443,88 @@ def approval_queue_view(request):
     return render(request, "requisitions/approval_queue.html", {"requisitions": queue})
 
 
+def _render_admin_login_blocked(request, protection, extra_context=None):
+    """Render the Django admin login page with HTTP 429 and Retry-After when blocked."""
+    submitted_username = request.POST.get("username", "").strip()
+    form = AdminAuthenticationForm(request, initial={"username": submitted_username})
+    # Populate non-field errors without invoking form.full_clean() / authenticate().
+    form._errors = ErrorDict({NON_FIELD_ERRORS: form.error_class([protection.message])})
+    context = {
+        **admin.site.each_context(request),
+        "title": "Log in",
+        "subtitle": None,
+        "app_path": request.get_full_path(),
+        "username": submitted_username,
+        "form": form,
+        REDIRECT_FIELD_NAME: request.POST.get(
+            REDIRECT_FIELD_NAME, request.GET.get(REDIRECT_FIELD_NAME, "")
+        ),
+        **(extra_context or {}),
+    }
+    response = render(
+        request,
+        admin.site.login_template or "admin/login.html",
+        context,
+        status=429,
+    )
+    response["Retry-After"] = str(protection.retry_after)
+    return response
+
+
+@require_http_methods(["GET", "POST"])
+def protected_admin_login_view(request, extra_context=None):
+    """Wrap Django's admin login with combined IP rate limiting and account lockout."""
+    if request.method != "POST":
+        return admin.site.login(request, extra_context=extra_context)
+
+    username = request.POST.get("username", "").strip()
+    precheck = check_login_allowed(request, username)
+    if not precheck.allowed:
+        return _render_admin_login_blocked(request, precheck, extra_context=extra_context)
+
+    response = admin.site.login(request, extra_context=extra_context)
+    if request.user.is_authenticated:
+        record_successful_login(request.user, username=username)
+        return response
+
+    if username and request.POST.get("password"):
+        failure = record_failed_login(request, username)
+        if not failure.allowed:
+            return _render_admin_login_blocked(request, failure, extra_context=extra_context)
+    return response
+
+
 @require_http_methods(["GET", "POST"])
 def login_view(request):
-    """Authenticate browser credentials and allow only safe local redirects."""
+    """Authenticate browser credentials with IP rate limiting, account lockout, and safe redirects."""
     if request.user.is_authenticated:
         if getattr(request.user, "must_change_password", False):
             return redirect("password-change")
         return redirect("dashboard")
+    submitted_username = ""
     if request.method == "POST":
         username = request.POST.get("username", "").strip()
+        submitted_username = username
         password = request.POST.get("password", "")
+
+        precheck = check_login_allowed(request, username)
+        if not precheck.allowed:
+            messages.error(request, precheck.message)
+            response = render(
+                request,
+                "requisitions/login.html",
+                {
+                    "submitted_username": submitted_username,
+                    "retry_after": precheck.retry_after,
+                },
+                status=429,
+            )
+            response["Retry-After"] = str(precheck.retry_after)
+            return response
+
         user = authenticate(request, username=username, password=password)
         if user is not None:
+            record_successful_login(user, username=username)
             login(request, user)
             if getattr(user, "must_change_password", False):
                 messages.info(
@@ -341,8 +540,24 @@ def login_view(request):
             ):
                 return redirect(next_url)
             return redirect("dashboard")
-        messages.error(request, "Invalid username or password.")
-    return render(request, "requisitions/login.html")
+
+        failure = record_failed_login(request, username)
+        if not failure.allowed:
+            messages.error(request, failure.message)
+            response = render(
+                request,
+                "requisitions/login.html",
+                {
+                    "submitted_username": submitted_username,
+                    "retry_after": failure.retry_after,
+                },
+                status=429,
+            )
+            response["Retry-After"] = str(failure.retry_after)
+            return response
+
+        messages.error(request, "Invalid username or password. Please check your credentials and try again.")
+    return render(request, "requisitions/login.html", {"submitted_username": submitted_username})
 
 
 @require_POST
@@ -450,28 +665,38 @@ def user_enrollment_view(request):
                 for err in bulk_errors:
                     messages.error(request, err)
         elif action == "reinvite":
-            target_user = get_object_or_404(User, pk=request.POST.get("user_id"))
-            result = issue_temporary_credentials(
-                target_user,
-                send_invite=True,
-                request=request,
-            )
-            enrolled_results = [result]
-            if result.email_sent:
-                messages.success(
-                    request,
-                    f"Issued a new temporary password for '{target_user.username}' and sent an invitation to {target_user.email}.",
-                )
-            elif result.email_error:
-                messages.warning(
-                    request,
-                    f"Issued a new temporary password for '{target_user.username}', but email delivery failed: {result.email_error}",
-                )
+            raw_user_id = (request.POST.get("user_id") or "").strip()
+            if not raw_user_id.isdigit():
+                messages.error(request, "Invalid user selection for re-invitation.")
             else:
-                messages.success(
-                    request,
-                    f"Issued a new temporary password for '{target_user.username}'.",
-                )
+                target_user = get_object_or_404(User, pk=int(raw_user_id))
+                if target_user.pk == request.user.pk:
+                    messages.warning(
+                        request,
+                        "To change your own password, use the Change password page instead of issuing a temporary password.",
+                    )
+                else:
+                    result = issue_temporary_credentials(
+                        target_user,
+                        send_invite=True,
+                        request=request,
+                    )
+                    enrolled_results = [result]
+                    if result.email_sent:
+                        messages.success(
+                            request,
+                            f"Issued a new temporary password for '{target_user.username}' and sent an invitation to {target_user.email}.",
+                        )
+                    elif result.email_error:
+                        messages.warning(
+                            request,
+                            f"Issued a new temporary password for '{target_user.username}', but email delivery failed: {result.email_error}",
+                        )
+                    else:
+                        messages.success(
+                            request,
+                            f"Issued a new temporary password for '{target_user.username}'.",
+                        )
 
     users = User.objects.all().order_by("username")
     return render(
@@ -489,14 +714,23 @@ def user_enrollment_view(request):
 @login_required
 @require_http_methods(["GET", "POST"])
 def signature_settings_view(request):
-    """Allow the signed-in user to upload or update their saved signature image."""
-    form = UserSignatureForm(
-        request.POST or None, request.FILES or None, instance=request.user
-    )
-    if request.method == "POST" and form.is_valid():
-        form.save()
-        messages.success(request, "Your e-signature image has been saved.")
+    """Allow the signed-in user to upload, replace, or remove their saved signature image."""
+    if request.method == "POST" and request.POST.get("signature_action") == "remove":
+        if request.user.signature_image:
+            request.user.signature_image.delete(save=True)
+            messages.success(request, "Your saved e-signature has been removed.")
+        else:
+            messages.info(request, "You do not have a saved e-signature to remove.")
         return redirect("signature-settings")
+
+    if request.method == "POST":
+        form = UserSignatureForm(request.POST, request.FILES, instance=request.user)
+        if form.is_valid():
+            form.save()
+            messages.success(request, "Your e-signature image has been saved.")
+            return redirect("signature-settings")
+    else:
+        form = UserSignatureForm(instance=request.user)
     return render(request, "requisitions/signature_form.html", {"form": form})
 
 
@@ -969,15 +1203,43 @@ class RequisitionActionView(APIView):
 
 
 class LoginAPIView(APIView):
-    """Create a Django session from valid API credentials."""
+    """Create a Django session from valid API credentials with IP rate limiting and lockout."""
 
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
         """Authenticate the supplied credentials and start a browser-compatible session."""
+        raw_username = str(request.data.get("username", "") or "").strip()
+        precheck = check_login_allowed(request, raw_username)
+        if not precheck.allowed:
+            return Response(
+                {
+                    "detail": precheck.message,
+                    "code": precheck.reason,
+                    "retry_after": precheck.retry_after,
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={"Retry-After": str(precheck.retry_after)},
+            )
+
         serializer = LoginSerializer(data=request.data, context={"request": request})
-        serializer.is_valid(raise_exception=True)
+        if not serializer.is_valid():
+            if raw_username and request.data.get("password"):
+                failure = record_failed_login(request, raw_username)
+                if not failure.allowed:
+                    return Response(
+                        {
+                            "detail": failure.message,
+                            "code": failure.reason,
+                            "retry_after": failure.retry_after,
+                        },
+                        status=status.HTTP_429_TOO_MANY_REQUESTS,
+                        headers={"Retry-After": str(failure.retry_after)},
+                    )
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
         user = serializer.validated_data["user"]
+        record_successful_login(user, username=raw_username)
         login(request, user)
         return Response(
             {

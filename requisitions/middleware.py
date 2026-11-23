@@ -1,10 +1,30 @@
-"""Middleware enforcing mandatory password reset on first login."""
+"""Middleware enforcing mandatory password reset and site metadata/indexing headers."""
 
 from django.conf import settings
 from django.http import JsonResponse
 from django.shortcuts import redirect
 from django.urls import reverse
 from rest_framework import permissions
+
+
+_PUBLIC_INDEXABLE_PATHS = {
+    "/login/",
+    "/robots.txt",
+    "/sitemap.xml",
+    "/site.webmanifest",
+    "/favicon.ico",
+}
+
+
+def is_preview_or_default_vercel_host(request) -> bool:
+    """Return True when serving on a Vercel preview env or default *.vercel.app host."""
+    if getattr(settings, "IS_VERCEL_PREVIEW", False):
+        return True
+    try:
+        host = request.get_host().split(":", 1)[0].lower()
+    except Exception:
+        return False
+    return host.endswith(".vercel.app")
 
 
 class PasswordResetCompletedPermission(permissions.BasePermission):
@@ -30,9 +50,12 @@ class ForcePasswordChangeMiddleware:
         user = getattr(request, "user", None)
         # Intercept authenticated sessions whose account is flagged for first-login password reset.
         if user and user.is_authenticated and getattr(user, "must_change_password", False):
-            # Allow only health probes, sign-in/sign-out routes, and the password reset endpoints.
+            # Allow only health probes, metadata endpoints, sign-in/sign-out, and password reset.
             allowed_paths = {
                 reverse("favicon"),
+                reverse("robots-txt"),
+                reverse("sitemap-xml"),
+                reverse("web-manifest"),
                 reverse("healthz"),
                 reverse("readyz"),
                 reverse("password-change"),
@@ -56,3 +79,21 @@ class ForcePasswordChangeMiddleware:
                     )
                 return redirect("password-change")
         return self.get_response(request)
+
+
+class SiteMetadataHeadersMiddleware:
+    """Prevent search indexing of preview domains and private authenticated pages."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        response = self.get_response(request)
+        static_prefix = "/" + getattr(settings, "STATIC_URL", "static/").lstrip("/")
+        if request.path.startswith(static_prefix):
+            return response
+        if "X-Robots-Tag" not in response:
+            is_private_route = request.path not in _PUBLIC_INDEXABLE_PATHS
+            if is_preview_or_default_vercel_host(request) or is_private_route:
+                response["X-Robots-Tag"] = "noindex, nofollow"
+        return response

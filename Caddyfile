@@ -1,0 +1,40 @@
+# Caddy v2 reverse proxy configuration for Mukisa Foundation's
+# Financial Help Desk & Fund Requisition System (FinanceDesk).
+#
+# Defaults match this repository's docker-compose.yml (project: financial-helpdesk):
+#   - Host-installed Caddy (systemd): FINANCEDESK_UPSTREAM=127.0.0.1:8001
+#   - Dockerized Caddy on shared caddy_net: FINANCEDESK_UPSTREAM=financedesk-web:8000
+#
+# Override via environment variables if your domain or upstream differs:
+#   FINANCEDESK_DOMAIN, FINANCEDESK_UPSTREAM
+
+{
+	# Optional: contact email for Let's Encrypt / ZeroSSL TLS certificate notifications.
+	# email admin@mukisafoundation.org
+}
+
+{$FINANCEDESK_DOMAIN:finance.mukisafoundation.org} {
+	encode zstd gzip
+
+	# Supports Django's MAX_UPLOAD_SIZE_MB=15 (receipts, invoices, e-signatures) plus form overhead.
+	request_body {
+		max_size 20MB
+	}
+
+	# Django sets X-Content-Type-Options, X-Frame-Options, Referrer-Policy, X-Robots-Tag, and HSTS.
+	header {
+		-Server
+	}
+
+	# Gunicorn + WhiteNoise serve the web UI, /static/, /admin/, /api/, and protected /api/files/.
+	reverse_proxy {$FINANCEDESK_UPSTREAM:127.0.0.1:8001} {
+		health_uri /healthz/
+		health_interval 30s
+		health_timeout 5s
+		health_status 200
+		health_headers {
+			Host {$FINANCEDESK_DOMAIN:finance.mukisafoundation.org}
+			X-Forwarded-Proto https
+		}
+	}
+}

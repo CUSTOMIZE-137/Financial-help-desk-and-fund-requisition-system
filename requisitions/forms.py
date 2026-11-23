@@ -76,12 +76,11 @@ class RequisitionForm(forms.ModelForm):
             "reporting_strategy": "Reporting strategy",
         }
         widgets = {
-            "activity_type": forms.Select(attrs={"id": "id_activity_type", "class": "form-select"}),
+            "activity_type": forms.Select(attrs={"id": "id_activity_type"}),
             "amount": forms.HiddenInput(),
             "title": forms.TextInput(attrs={"placeholder": "e.g. NAKAWA OUTREACH"}),
             "description": forms.Textarea(attrs={"rows": 4, "placeholder": "Enter purpose and detailed justification"}),
             "activity_date": forms.DateInput(attrs={"type": "date"}),
-            "due_date": forms.DateInput(attrs={"type": "date"}),
             "team_lead": forms.TextInput(attrs={"placeholder": "Full name of team lead"}),
             "program": forms.TextInput(attrs={"placeholder": "e.g. Child Care, Community Outreach, Therapy"}),
             "target_number": forms.TextInput(attrs={"placeholder": "e.g. 50 children"}),
@@ -179,8 +178,36 @@ class AccountabilityForm(forms.ModelForm):
             "receipt_file",
             "invoice_file",
         ]
+        labels = {
+            "actual_amount_spent": "Actual amount spent",
+            "activity_report": "Activity report",
+            "receipt_reference": "Receipt reference",
+            "invoice_reference": "Invoice reference",
+            "receipt_file": "Receipt file",
+            "invoice_file": "Invoice file",
+        }
         widgets = {
-            "activity_report": forms.Textarea(attrs={"rows": 5}),
+            "actual_amount_spent": forms.NumberInput(
+                attrs={"min": "0", "step": "0.01", "placeholder": "0.00"}
+            ),
+            "activity_report": forms.Textarea(
+                attrs={
+                    "rows": 5,
+                    "placeholder": "Summarize completed deliverables, attendance, and any variance from the approved budget.",
+                }
+            ),
+            "receipt_reference": forms.TextInput(
+                attrs={"placeholder": "e.g. RCPT-2026-014"}
+            ),
+            "invoice_reference": forms.TextInput(
+                attrs={"placeholder": "e.g. INV-2026-089"}
+            ),
+            "receipt_file": forms.FileInput(
+                attrs={"accept": ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"}
+            ),
+            "invoice_file": forms.FileInput(
+                attrs={"accept": ".pdf,.jpg,.jpeg,.png,application/pdf,image/jpeg,image/png"}
+            ),
         }
 
     def clean(self):
@@ -204,9 +231,18 @@ class UserSignatureForm(forms.ModelForm):
         model = User
         fields = ["signature_image"]
         labels = {"signature_image": "Signature image (PNG or JPEG)"}
+        widgets = {
+            "signature_image": forms.FileInput(
+                attrs={"accept": "image/png,image/jpeg"}
+            ),
+        }
 
     def clean_signature_image(self):
         uploaded_file = self.cleaned_data.get("signature_image")
+        if not self.files.get("signature_image"):
+            raise ValidationError(
+                "Please choose a PNG or JPEG signature image to upload."
+            )
         if uploaded_file:
             validate_uploaded_evidence_file(uploaded_file)
         return uploaded_file

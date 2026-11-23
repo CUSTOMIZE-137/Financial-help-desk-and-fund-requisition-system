@@ -128,6 +128,7 @@ MIDDLEWARE = [
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "requisitions.middleware.ForcePasswordChangeMiddleware",
+    "requisitions.middleware.SiteMetadataHeadersMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
@@ -390,6 +391,16 @@ LOGIN_URL = "login"
 LOGIN_REDIRECT_URL = "dashboard"
 LOGOUT_REDIRECT_URL = "login"
 
+# Login protection: combined per-IP rate limiting and per-account lockout.
+LOGIN_LOCKOUT_THRESHOLD = int(os.getenv("LOGIN_LOCKOUT_THRESHOLD", "5"))
+LOGIN_LOCKOUT_WINDOW_SECONDS = int(os.getenv("LOGIN_LOCKOUT_WINDOW_SECONDS", "900"))
+LOGIN_LOCKOUT_DURATION_SECONDS = int(os.getenv("LOGIN_LOCKOUT_DURATION_SECONDS", "900"))
+LOGIN_IP_RATE_LIMIT = int(os.getenv("LOGIN_IP_RATE_LIMIT", "20"))
+LOGIN_IP_RATE_WINDOW_SECONDS = int(os.getenv("LOGIN_IP_RATE_WINDOW_SECONDS", "300"))
+LOGIN_TRUSTED_PROXY_COUNT = int(
+    os.getenv("LOGIN_TRUSTED_PROXY_COUNT", "1" if IS_VERCEL else "0")
+)
+
 # Browser sessions support the UI; Basic auth is available to API clients.
 REST_FRAMEWORK = {
     "DEFAULT_AUTHENTICATION_CLASSES": [
@@ -403,7 +414,19 @@ REST_FRAMEWORK = {
     "DEFAULT_PAGINATION_CLASS": "rest_framework.pagination.LimitOffsetPagination",
 }
 
-# Email and site URL configuration for user enrollment invitations.
+# Email, branding, canonical metadata, and site URL configuration.
+SITE_NAME = os.getenv("SITE_NAME", "FinanceDesk").strip() or "FinanceDesk"
+ORGANIZATION_NAME = (
+    os.getenv("ORGANIZATION_NAME", "Mukisa Foundation").strip() or "Mukisa Foundation"
+)
+# Only load Vercel's edge Speed Insights script on production/preview Vercel deployments
+# so local development and self-hosted environments never log a 404 console error.
+ENABLE_VERCEL_SPEED_INSIGHTS = os.getenv(
+    "ENABLE_VERCEL_SPEED_INSIGHTS", "True" if (IS_VERCEL and not DEBUG) else "False"
+).lower() in {"1", "true", "yes"}
+# Optional canonical production origin (e.g. https://finance.mukisafoundation.org) used for
+# canonical links, Open Graph URLs, and sitemap entries so preview domains are never indexed.
+CANONICAL_SITE_URL = os.getenv("CANONICAL_SITE_URL", "").strip().rstrip("/")
 # On Vercel Preview / Staging, automatically default SITE_URL to the branch/preview URL.
 _default_vercel_host = (
     (os.getenv("VERCEL_BRANCH_URL") or os.getenv("VERCEL_URL") or "").strip()
@@ -412,8 +435,10 @@ _default_vercel_host = (
 )
 SITE_URL = os.getenv(
     "SITE_URL",
-    f"https://{_default_vercel_host}" if _default_vercel_host else "http://127.0.0.1:8000",
+    CANONICAL_SITE_URL
+    or (f"https://{_default_vercel_host}" if _default_vercel_host else "http://127.0.0.1:8000"),
 )
+SECURE_REFERRER_POLICY = os.getenv("SECURE_REFERRER_POLICY", "strict-origin-when-cross-origin")
 EMAIL_HOST = os.getenv("EMAIL_HOST", "")
 EMAIL_BACKEND = os.getenv(
     "EMAIL_BACKEND",
@@ -429,21 +454,36 @@ EMAIL_USE_SSL = os.getenv("EMAIL_USE_SSL", "False").lower() in {"1", "true", "ye
 DEFAULT_FROM_EMAIL = os.getenv("DEFAULT_FROM_EMAIL", "noreply@financedesk.local")
 
 # Browsers must send session and CSRF cookies over HTTPS outside development.
-# Honor X-Forwarded-Proto from Vercel's edge proxy when determining request.is_secure().
+# Honor X-Forwarded-Proto from reverse proxies (e.g. Caddy, Vercel) when determining request.is_secure().
 if not DEBUG:
-    SESSION_COOKIE_SECURE = True
-    CSRF_COOKIE_SECURE = True
+    SESSION_COOKIE_SECURE = os.getenv("SESSION_COOKIE_SECURE", "True").lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    CSRF_COOKIE_SECURE = os.getenv("CSRF_COOKIE_SECURE", "True").lower() in {
+        "1",
+        "true",
+        "yes",
+    }
     SESSION_COOKIE_HTTPONLY = True
     SECURE_CONTENT_TYPE_NOSNIFF = True
     X_FRAME_OPTIONS = "DENY"
     SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")
+    USE_X_FORWARDED_HOST = os.getenv("USE_X_FORWARDED_HOST", "False").lower() in {
+        "1",
+        "true",
+        "yes",
+    }
     SECURE_SSL_REDIRECT = os.getenv("SECURE_SSL_REDIRECT", "False").lower() in {
         "1",
         "true",
         "yes",
     }
     SECURE_HSTS_SECONDS = int(os.getenv("SECURE_HSTS_SECONDS", "31536000"))
-    SECURE_HSTS_INCLUDE_SUBDOMAINS = True
+    SECURE_HSTS_INCLUDE_SUBDOMAINS = os.getenv(
+        "SECURE_HSTS_INCLUDE_SUBDOMAINS", "True"
+    ).lower() in {"1", "true", "yes"}
     SECURE_HSTS_PRELOAD = os.getenv(
         "SECURE_HSTS_PRELOAD", "False" if IS_VERCEL_PREVIEW else "True"
     ).lower() in {"1", "true", "yes"}

@@ -1,0 +1,19 @@
+{% extends "requisitions/base.html" %}
+{% block title %}Access denied (403) · FinanceDesk{% endblock %}
+{% block meta_description %}You do not have permission to view this page or perform this action in FinanceDesk.{% endblock %}
+{% block meta_robots %}noindex, nofollow{% endblock %}
+{% block og_title %}Access denied · FinanceDesk{% endblock %}
+{% block twitter_title %}Access denied · FinanceDesk{% endblock %}
+{% block content %}
+<section class="error-card" aria-labelledby="error-403-heading">
+  <span class="error-code">ERROR 403</span>
+  <h1 id="error-403-heading">You don't have access to this page</h1>
+  <p>{% if error_detail %}{{ error_detail }}{% else %}Your current workflow role does not have permission to view this resource or perform this action. If you believe this is a mistake, contact your administrator.{% endif %}</p>
+  <div class="empty-state-actions">
+    <a class="button primary" href="{% url 'dashboard' %}">Return to dashboard</a>
+    {% if show_approval_queue %}
+      <a class="button secondary" href="{% url 'approval-queue' %}">Open approval queue</a>
+    {% endif %}
+  </div>
+</section>
+{% endblock %}

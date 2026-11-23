@@ -1,4 +1,4 @@
-"""Top-level routes for the web interface, admin site, and REST API."""
+"""Top-level routes for the web interface, metadata endpoints, admin site, and REST API."""
 
 from django.conf import settings
 from django.contrib import admin
@@ -16,8 +16,12 @@ urlpatterns = [
         ),
         name="favicon",
     ),
+    path("robots.txt", views.robots_txt_view, name="robots-txt"),
+    path("sitemap.xml", views.sitemap_xml_view, name="sitemap-xml"),
+    path("site.webmanifest", views.web_manifest_view, name="web-manifest"),
     path("healthz/", views.healthz_view, name="healthz"),
     path("readyz/", views.readyz_view, name="readyz"),
+    path("admin/login/", views.protected_admin_login_view, name="admin-login"),
     path("admin/", admin.site.urls),
     path("", views.dashboard_view, name="dashboard"),
     path("login/", views.login_view, name="login"),
@@ -30,3 +34,8 @@ urlpatterns = [
     path("requisitions/", include("requisitions.web_urls")),
     path("api/", include("requisitions.urls")),
 ]
+
+handler400 = "requisitions.views.bad_request_view"
+handler403 = "requisitions.views.permission_denied_view"
+handler404 = "requisitions.views.page_not_found_view"
+handler500 = "requisitions.views.server_error_view"

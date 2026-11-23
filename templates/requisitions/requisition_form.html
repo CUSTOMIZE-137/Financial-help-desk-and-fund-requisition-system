@@ -1,33 +1,51 @@
 {% extends "requisitions/base.html" %}
 {% load static %}
-{% block title %}{% if is_edit %}Edit{% else %}New{% endif %} requisition · FinanceDesk{% endblock %}
+{% block title %}{% if is_edit %}Edit {{ requisition.title }} (#{{ requisition.pk }}){% else %}New requisition{% endif %} · FinanceDesk{% endblock %}
+{% block meta_description %}{% if is_edit %}Update details and itemized budget lines for requisition #{{ requisition.pk }}.{% else %}Create a new activity plan and itemized fund requisition in FinanceDesk.{% endif %}{% endblock %}
+{% block og_title %}{% if is_edit %}Edit requisition #{{ requisition.pk }}{% else %}New requisition{% endif %} · FinanceDesk{% endblock %}
+{% block twitter_title %}{% if is_edit %}Edit requisition #{{ requisition.pk }}{% else %}New requisition{% endif %} · FinanceDesk{% endblock %}
 {% block content %}
 <div class="activity-form-page">
-  <a class="back-link" href="{% if requisition %}{% url 'requisition-detail' requisition.pk %}{% else %}{% url 'dashboard' %}{% endif %}">← Back</a>
+  <a class="back-link" href="{% if requisition %}{% url 'requisition-detail' requisition.pk %}{% else %}{% url 'dashboard' %}{% endif %}">&larr; {% if requisition %}Back to request{% else %}Dashboard{% endif %}</a>
+  <div class="page-heading">
+    <div>
+      <p class="eyebrow">{% if is_edit %}Requisition #{{ requisition.pk }}{% else %}Fund requisition{% endif %}</p>
+      <h1>{% if is_edit %}Edit requisition{% else %}New requisition{% endif %}</h1>
+      <p class="muted">Complete the activity details and itemized budget, then save as a draft or submit for approval.</p>
+    </div>
+  </div>
   <section class="activity-sheet" aria-label="Activity plan and fund requisition">
     <form method="post" id="requisition-form" novalidate>
       {% csrf_token %}
       {% for hidden in form.hidden_fields %}{{ hidden }}{% endfor %}
-      {% if form.non_field_errors %}<div class="form-errors" role="alert">{{ form.non_field_errors }}</div>{% endif %}
+      {% if form.errors %}
+        <div class="form-errors" role="alert">
+          {% if form.non_field_errors %}
+            {{ form.non_field_errors }}
+          {% else %}
+            <p>Please review and correct the highlighted fields below before continuing.</p>
+          {% endif %}
+        </div>
+      {% endif %}
 
       <div class="activity-table">
         <div class="activity-row activity-choice-row">
-          <label for="{{ form.activity_type.id_for_label }}">Activity</label>
+          <label for="{{ form.activity_type.id_for_label }}">Activity <span class="required-mark">*</span></label>
           <div class="activity-value">
             {{ form.activity_type }}
             {{ form.activity_type.errors }}
           </div>
         </div>
         <div class="activity-row">
-          <label for="{{ form.title.id_for_label }}">Activity title</label>
+          <label for="{{ form.title.id_for_label }}">Activity title <span class="required-mark">*</span></label>
           <div class="activity-value">{{ form.title }}{{ form.title.errors }}</div>
         </div>
         <div class="activity-row activity-description-row">
-          <label for="{{ form.description.id_for_label }}">Description</label>
+          <label for="{{ form.description.id_for_label }}">Description <span class="required-mark">*</span></label>
           <div class="activity-value">{{ form.description }}{{ form.description.errors }}</div>
         </div>
 
-        <div id="program-activity-fields" class="program-activity-fields"{% if form.is_bound and form.data.activity_type == 'ADMINISTRATIVE' %} hidden{% endif %}>
+        <div id="program-activity-fields" class="program-activity-fields"{% if form.is_bound and form.data.activity_type == 'ADMINISTRATIVE' or not form.is_bound and requisition and requisition.is_administrative %} hidden{% endif %}>
           <div class="activity-row">
             <label for="{{ form.activity_date.id_for_label }}">Date of the activity</label>
             <div class="activity-value">{{ form.activity_date }}{{ form.activity_date.errors }}</div>
@@ -45,7 +63,7 @@
             <div class="activity-value">{{ form.program }}{{ form.program.errors }}</div>
           </div>
           <div class="activity-row activity-tall-row indicator-row">
-            <label for="{{ form.indicator.id_for_label }}">Indicator</label>
+            <label for="{{ form.indicator.id_for_label }}">Indicator <span class="required-mark">*</span></label>
             <div class="activity-value">{{ form.indicator }}{{ form.indicator.errors }}</div>
           </div>
           <div class="activity-row activity-tall-row">
@@ -85,52 +103,58 @@
         <section class="budget-section" aria-labelledby="budget-title">
           <div class="budget-section-heading">
             <h2 id="budget-title">Budget</h2>
-            <span>All amounts in UGX</span>
+            <span>All amounts in {{ requisition.currency|default:"UGX" }}</span>
           </div>
           <div class="budget-table-wrap">
             <table class="budget-editor">
               <thead>
-                <tr><th scope="col">Item</th><th scope="col">Qty</th><th scope="col">Unit cost</th><th scope="col">Total cost (UGX)</th><th scope="col"><span class="visually-hidden">Row controls</span></th></tr>
+                <tr>
+                  <th scope="col">Item</th>
+                  <th scope="col">Qty</th>
+                  <th scope="col">Unit cost</th>
+                  <th scope="col">Total cost ({{ requisition.currency|default:"UGX" }})</th>
+                  <th scope="col"><span class="visually-hidden">Row controls</span></th>
+                </tr>
               </thead>
               <tbody id="budget-rows">
                 {% for row in budget_rows %}
                   <tr class="budget-row">
-                    <td><input name="item_description[]" value="{{ row.description }}" aria-label="Budget item {{ forloop.counter }}"></td>
+                    <td><input name="item_description[]" value="{{ row.description }}" placeholder="Line item description" aria-label="Budget item {{ forloop.counter }}"></td>
                     <td><input name="quantity[]" type="number" min="0.01" step="0.01" value="{{ row.quantity }}" aria-label="Quantity for budget item {{ forloop.counter }}"></td>
-                    <td><input name="unit_cost[]" type="number" min="0" step="0.01" value="{{ row.unit_cost }}" aria-label="Unit cost for budget item {{ forloop.counter }}"></td>
+                    <td><input name="unit_cost[]" type="number" min="0" step="0.01" value="{{ row.unit_cost }}" placeholder="0.00" aria-label="Unit cost for budget item {{ forloop.counter }}"></td>
                     <td><input name="total_cost[]" type="text" value="{{ row.total_cost }}" aria-label="Total cost for budget item {{ forloop.counter }}" readonly></td>
-                    <td><button class="remove-budget-row" type="button" aria-label="Remove budget item {{ forloop.counter }}" title="Remove item">×</button></td>
+                    <td><button class="remove-budget-row" type="button" aria-label="Remove budget item {{ forloop.counter }}" title="Remove item">&times;</button></td>
                   </tr>
                 {% endfor %}
               </tbody>
               <tfoot>
                 <tr>
                   <th colspan="3" scope="row">Total budget</th>
-                  <td id="budget-total" colspan="2">UGX {{ requisition.amount|default:"0.00" }}</td>
+                  <td id="budget-total" colspan="2">{{ requisition.currency|default:"UGX" }} {{ requisition.amount|default:"0.00" }}</td>
                 </tr>
               </tfoot>
             </table>
           </div>
           <div class="budget-controls">
-            <button class="button secondary" type="button" id="add-budget-row">Add item</button>
+            <button class="button secondary sm" type="button" id="add-budget-row">Add item</button>
           </div>
         </section>
       </div>
 
       <template id="budget-row-template">
         <tr class="budget-row">
-          <td><input name="item_description[]" aria-label="Budget item"></td>
+          <td><input name="item_description[]" placeholder="Line item description" aria-label="Budget item"></td>
           <td><input name="quantity[]" type="number" min="0.01" step="0.01" value="1" aria-label="Quantity"></td>
-          <td><input name="unit_cost[]" type="number" min="0" step="0.01" aria-label="Unit cost"></td>
+          <td><input name="unit_cost[]" type="number" min="0" step="0.01" placeholder="0.00" aria-label="Unit cost"></td>
           <td><input name="total_cost[]" type="text" aria-label="Total cost" readonly></td>
-          <td><button class="remove-budget-row" type="button" aria-label="Remove budget item" title="Remove item">×</button></td>
+          <td><button class="remove-budget-row" type="button" aria-label="Remove budget item" title="Remove item">&times;</button></td>
         </tr>
       </template>
 
       <div class="form-actions">
-        <a class="button secondary" href="{% url 'dashboard' %}">Cancel</a>
-        <button class="button secondary" type="submit" name="action_type" value="draft">Save draft</button>
-        <button class="button primary" type="submit" name="action_type" value="submit">Submit for approval</button>
+        <a class="button secondary" href="{% if requisition %}{% url 'requisition-detail' requisition.pk %}{% else %}{% url 'dashboard' %}{% endif %}">Cancel</a>
+        <button class="button secondary" type="submit" name="action_type" value="draft" data-loading-text="Saving...">Save draft</button>
+        <button class="button primary" type="submit" name="action_type" value="submit" data-loading-text="Submitting...">Submit for approval</button>
       </div>
     </form>
   </section>
@@ -144,6 +168,12 @@
     const rowTemplate = document.getElementById("budget-row-template");
     const totalDisplay = document.getElementById("budget-total");
     const amountField = document.getElementById("id_amount");
+    const addButton = document.getElementById("add-budget-row");
+    const currency = "{{ requisition.currency|default:'UGX'|escapejs }}";
+
+    if (!activitySelect || !programFields || !rows || !rowTemplate || !totalDisplay || !amountField) {
+      return;
+    }
 
     const setActivityFields = () => {
       const isAdministrative = activitySelect.value === "ADMINISTRATIVE";
@@ -151,33 +181,75 @@
       programFields.querySelectorAll("input, select, textarea").forEach((field) => {
         field.disabled = isAdministrative;
       });
-      indicatorField.required = !isAdministrative;
-      indicatorField.setAttribute("aria-required", String(!isAdministrative));
+      if (indicatorField) {
+        indicatorField.required = !isAdministrative;
+        indicatorField.setAttribute("aria-required", String(!isAdministrative));
+      }
+    };
+
+    const reindexRowLabels = () => {
+      rows.querySelectorAll(".budget-row").forEach((row, index) => {
+        const n = index + 1;
+        const desc = row.querySelector('[name="item_description[]"]');
+        const qty = row.querySelector('[name="quantity[]"]');
+        const unit = row.querySelector('[name="unit_cost[]"]');
+        const line = row.querySelector('[name="total_cost[]"]');
+        const removeBtn = row.querySelector(".remove-budget-row");
+        if (desc) desc.setAttribute("aria-label", `Budget item ${n}`);
+        if (qty) qty.setAttribute("aria-label", `Quantity for budget item ${n}`);
+        if (unit) unit.setAttribute("aria-label", `Unit cost for budget item ${n}`);
+        if (line) line.setAttribute("aria-label", `Total cost for budget item ${n}`);
+        if (removeBtn) removeBtn.setAttribute("aria-label", `Remove budget item ${n}`);
+      });
+    };
+
+    const parseAmount = (raw) => {
+      const n = Number(raw);
+      return Number.isFinite(n) && n >= 0 ? n : 0;
     };
 
     const recalculateBudget = () => {
       let total = 0;
       rows.querySelectorAll(".budget-row").forEach((row) => {
-        const quantity = Number(row.querySelector('[name="quantity[]"]').value || 0);
-        const unitCost = Number(row.querySelector('[name="unit_cost[]"]').value || 0);
+        const qtyEl = row.querySelector('[name="quantity[]"]');
+        const unitEl = row.querySelector('[name="unit_cost[]"]');
+        const lineEl = row.querySelector('[name="total_cost[]"]');
+        const quantity = parseAmount(qtyEl ? qtyEl.value : 0);
+        const unitCost = parseAmount(unitEl ? unitEl.value : 0);
         const lineTotal = Math.round((quantity * unitCost + Number.EPSILON) * 100) / 100;
-        row.querySelector('[name="total_cost[]"]').value = lineTotal.toFixed(2);
+        if (lineEl) lineEl.value = lineTotal.toFixed(2);
         total += lineTotal;
       });
       amountField.value = total.toFixed(2);
-      totalDisplay.textContent = `UGX ${total.toLocaleString("en-UG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      totalDisplay.textContent = `${currency} ${total.toLocaleString("en-UG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     };
 
     activitySelect.addEventListener("change", setActivityFields);
-    document.getElementById("add-budget-row").addEventListener("click", () => {
-      rows.append(rowTemplate.content.cloneNode(true));
-      recalculateBudget();
-    });
+    if (addButton) {
+      addButton.addEventListener("click", () => {
+        rows.append(rowTemplate.content.cloneNode(true));
+        reindexRowLabels();
+        recalculateBudget();
+        const addedDesc = rows.querySelector(".budget-row:last-child [name='item_description[]']");
+        if (addedDesc) addedDesc.focus();
+      });
+    }
     rows.addEventListener("input", recalculateBudget);
     rows.addEventListener("click", (event) => {
       const removeButton = event.target.closest(".remove-budget-row");
       if (!removeButton) return;
-      removeButton.closest(".budget-row").remove();
+      const allRows = rows.querySelectorAll(".budget-row");
+      const targetRow = removeButton.closest(".budget-row");
+      if (!targetRow) return;
+      if (allRows.length <= 1) {
+        // Keep at least one editable row rather than leaving the table empty.
+        targetRow.querySelectorAll("input").forEach((input) => {
+          input.value = input.name === "quantity[]" ? "1" : "";
+        });
+      } else {
+        targetRow.remove();
+        reindexRowLabels();
+      }
       recalculateBudget();
     });
 

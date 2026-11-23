@@ -58,6 +58,28 @@ class User(AbstractUser):
         verbose_name="Require password change on next sign-in",
         help_text="When enabled, the user must set a new password upon signing in before accessing the workspace.",
     )
+    failed_login_attempts = models.PositiveSmallIntegerField(
+        default=0,
+        verbose_name="Failed login attempts",
+        help_text="Number of consecutive failed sign-in attempts within the active lockout window.",
+    )
+    last_failed_login_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        verbose_name="Last failed login",
+    )
+    locked_until = models.DateTimeField(
+        null=True,
+        blank=True,
+        db_index=True,
+        verbose_name="Locked until",
+        help_text="Account sign-in is temporarily blocked until this timestamp.",
+    )
+
+    @property
+    def is_locked_out(self) -> bool:
+        """Return whether the account is currently locked due to repeated failed sign-ins."""
+        return bool(self.locked_until and self.locked_until > timezone.now())
 
     @property
     def has_active_delegate(self) -> bool:

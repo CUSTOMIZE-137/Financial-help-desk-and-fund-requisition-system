@@ -1,28 +1,50 @@
 {% extends "requisitions/base.html" %}
-{% block title %}{{ requisition.title }} · FinanceDesk{% endblock %}
+{% block title %}{{ requisition.title }} (#{{ requisition.pk }}) · FinanceDesk{% endblock %}
+{% block meta_description %}Details, itemized budget, accountability evidence, and audit timeline for requisition #{{ requisition.pk }} ({{ requisition.title }}).{% endblock %}
+{% block og_title %}{{ requisition.title }} (#{{ requisition.pk }}) · FinanceDesk{% endblock %}
+{% block twitter_title %}{{ requisition.title }} (#{{ requisition.pk }}) · FinanceDesk{% endblock %}
 {% block content %}
-<!-- Request summary and controls are determined by server-side visibility checks. -->
 <div class="detail-heading">
-  <div><a class="back-link" href="{% url 'dashboard' %}">← Dashboard</a><p class="eyebrow">REQUISITION #{{ requisition.pk }}</p><h1>{{ requisition.title }}</h1><p class="muted">Requested by {{ requisition.requestor.get_full_name|default:requisition.requestor.username }} on {{ requisition.requested_at|date:"M j, Y" }}</p></div>
-  <span class="badge large">{{ requisition.get_status_display }}</span>
+  <div>
+    <a class="back-link" href="{% url 'dashboard' %}">&larr; Dashboard</a>
+    <p class="eyebrow">Requisition #{{ requisition.pk }}</p>
+    <h1>{{ requisition.title }}</h1>
+    <p class="muted">Requested by {{ requisition.requestor.get_full_name|default:requisition.requestor.username }} on {{ requisition.requested_at|date:"M j, Y" }}</p>
+  </div>
+  <span class="badge large status-{{ requisition.status|lower }}">{{ requisition.get_status_display }}</span>
 </div>
+
 <div class="detail-grid">
-  <section class="panel">
-    <div class="panel-heading"><div><p class="eyebrow">REQUEST DETAILS</p><h2>Summary</h2></div>
-    <div>{% if can_download_form %}<a class="button secondary" href="{% url 'requisition-download' requisition.pk %}">Download form (PDF)</a>{% endif %}{% if can_edit %}<a class="button secondary" href="{% url 'requisition-edit' requisition.pk %}">Edit</a>{% endif %}</div></div>
+  <section class="panel" aria-labelledby="summary-heading">
+    <div class="panel-heading">
+      <div>
+        <p class="eyebrow">Request details</p>
+        <h2 id="summary-heading">Summary</h2>
+      </div>
+      {% if can_download_form or can_edit %}
+        <div class="panel-actions">
+          {% if can_download_form %}
+            <a class="button secondary sm" href="{% url 'requisition-download' requisition.pk %}">Download form (PDF)</a>
+          {% endif %}
+          {% if can_edit %}
+            <a class="button secondary sm" href="{% url 'requisition-edit' requisition.pk %}">Edit</a>
+          {% endif %}
+        </div>
+      {% endif %}
+    </div>
     <dl class="details">
-      <div><dt>Activity</dt><dd>{{ requisition.get_activity_type_display }}</dd></div>
-      <div><dt>Amount</dt><dd>{{ requisition.currency }} {{ requisition.amount|floatformat:2 }}</dd></div>
+      <div><dt>Activity</dt><dd><span class="activity-pill {{ requisition.activity_type|lower }}">{{ requisition.get_activity_type_display }}</span></dd></div>
+      <div><dt>Amount</dt><dd class="cell-numeric">{{ requisition.currency }} {{ requisition.amount|floatformat:2 }}</dd></div>
       {% if requisition.voucher_number %}<div><dt>Voucher reference</dt><dd>{{ requisition.voucher_number }}</dd></div>{% endif %}
       {% if requisition.disbursement_method %}<div><dt>Payment method</dt><dd>{{ requisition.get_disbursement_method_display }}</dd></div>{% endif %}
       <div><dt>Department</dt><dd>{{ requisition.department|default:"—" }}</dd></div>
-      <div class="wide"><dt>Purpose and justification</dt><dd class="preserve-lines">{{ requisition.description }}</dd></div>
+      <div class="wide"><dt>Purpose and justification</dt><dd class="preserve-lines">{{ requisition.description|default:"—" }}</dd></div>
       {% if not requisition.is_administrative %}
         <div><dt>Date of the activity</dt><dd>{{ requisition.activity_date|date:"M j, Y"|default:"—" }}</dd></div>
         <div><dt>Team lead</dt><dd>{{ requisition.team_lead|default:"—" }}</dd></div>
         <div><dt>Impact</dt><dd class="preserve-lines">{{ requisition.impact|default:"—" }}</dd></div>
         <div><dt>Program</dt><dd>{{ requisition.program|default:"—" }}</dd></div>
-        <div class="wide"><dt>Indicator</dt><dd class="preserve-lines">{{ requisition.indicator }}</dd></div>
+        <div class="wide"><dt>Indicator</dt><dd class="preserve-lines">{{ requisition.indicator|default:"—" }}</dd></div>
         <div class="wide"><dt>Overview of the activity</dt><dd class="preserve-lines">{{ requisition.activity_overview|default:"—" }}</dd></div>
         <div class="wide"><dt>Expected outcomes</dt><dd class="preserve-lines">{{ requisition.expected_outcomes|default:"—" }}</dd></div>
         <div class="wide"><dt>Expected outputs</dt><dd class="preserve-lines">{{ requisition.expected_outputs|default:"—" }}</dd></div>
@@ -38,67 +60,120 @@
     {% if requisition.items.all %}
       <div class="table-wrap budget-detail-wrap">
         <table>
-          <thead><tr><th>Item</th><th>Qty</th><th>Unit cost (UGX)</th><th>Total cost (UGX)</th></tr></thead>
-          <tbody>{% for item in requisition.items.all %}<tr><td>{{ item.item_description }}</td><td>{{ item.quantity }}</td><td>{{ item.unit_cost|floatformat:2 }}</td><td>{{ item.total_cost|floatformat:2 }}</td></tr>{% endfor %}</tbody>
-          <tfoot><tr><th colspan="3">Total budget</th><th>{{ requisition.amount|floatformat:2 }}</th></tr></tfoot>
+          <thead>
+            <tr>
+              <th scope="col">Item</th>
+              <th scope="col">Qty</th>
+              <th scope="col">Unit cost ({{ requisition.currency }})</th>
+              <th scope="col">Total cost ({{ requisition.currency }})</th>
+            </tr>
+          </thead>
+          <tbody>
+            {% for item in requisition.items.all %}
+              <tr>
+                <td>{{ item.item_description }}</td>
+                <td class="cell-numeric">{{ item.quantity }}</td>
+                <td class="cell-numeric">{{ item.unit_cost|floatformat:2 }}</td>
+                <td class="cell-numeric">{{ item.total_cost|floatformat:2 }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+          <tfoot>
+            <tr>
+              <th colspan="3" scope="row">Total budget</th>
+              <th class="cell-numeric">{{ requisition.currency }} {{ requisition.amount|floatformat:2 }}</th>
+            </tr>
+          </tfoot>
         </table>
       </div>
     {% endif %}
   </section>
+
   {% if allowed_actions %}
-  <section class="panel action-panel">
-    <p class="eyebrow">NEXT STEP</p><h2>Take action</h2>
-    {% if "SUBMIT_ACCOUNTABILITY" in allowed_actions %}
-      <a class="button primary full" href="{% url 'accountability-create' requisition.pk %}">Submit accountability evidence</a>
-    {% endif %}
-    {% if "SUBMIT_ACCOUNTABILITY" not in allowed_actions or allowed_actions|length > 1 %}
-      <form method="post" action="{% url 'requisition-action' requisition.pk %}">
-        {% csrf_token %}
-        {% if "REQUEST_REVISION" in allowed_actions or "REJECT" in allowed_actions %}<label for="comments">Comment</label><textarea id="comments" name="comments" rows="3" placeholder="Add context for this action"></textarea>{% endif %}
-        {% if "APPROVE" in allowed_actions and requisition.status == "PENDING_FINANCE" %}
-          <label for="disbursement-method">Disbursement method</label>
-          <select id="disbursement-method" name="disbursement_method" required>
-            <option value="">Select payment method</option>
-            <option value="BANK_TRANSFER">Bank transfer</option>
-            <option value="PETTY_CASH">Petty cash</option>
-          </select>
-        {% endif %}
-        <div class="action-buttons">
-          {% for action in allowed_actions %}
-            {% if action != "SUBMIT_ACCOUNTABILITY" %}
-              <button class="button {% if action == 'REJECT' %}danger{% else %}primary{% endif %}" name="action" value="{{ action }}" type="submit"{% if action == "REQUEST_REVISION" or action == "REJECT" %} formnovalidate{% endif %}>{% if action == "REQUEST_REVISION" %}Request Revision{% elif action == "FINALIZE_ACCOUNTABILITY" %}Validate and Close{% elif action == "APPROVE" and requisition.status == "PENDING_FINANCE" %}Disburse funds{% elif action == "RESUBMIT" %}Submit{% else %}{{ action|title }}{% endif %}</button>
-            {% endif %}
-          {% endfor %}
-        </div>
-      </form>
-    {% endif %}
-  </section>
+    <section class="panel action-panel" aria-labelledby="take-action-heading">
+      <p class="eyebrow">Next step</p>
+      <h2 id="take-action-heading">Take action</h2>
+      {% if "SUBMIT_ACCOUNTABILITY" in allowed_actions %}
+        <a class="button primary full" href="{% url 'accountability-create' requisition.pk %}">Submit accountability evidence</a>
+      {% endif %}
+      {% if "SUBMIT_ACCOUNTABILITY" not in allowed_actions or allowed_actions|length > 1 %}
+        <form method="post" action="{% url 'requisition-action' requisition.pk %}">
+          {% csrf_token %}
+          {% if "REQUEST_REVISION" in allowed_actions or "REJECT" in allowed_actions %}
+            <label for="comments">Comment <span class="muted">(required for revision or rejection)</span></label>
+            <textarea id="comments" name="comments" rows="3" placeholder="Add context for this action"></textarea>
+          {% endif %}
+          {% if "APPROVE" in allowed_actions and requisition.status == "PENDING_FINANCE" %}
+            <label for="disbursement-method">Disbursement method <span class="required-mark">*</span></label>
+            <select id="disbursement-method" name="disbursement_method" required>
+              <option value="">Select payment method</option>
+              <option value="BANK_TRANSFER">Bank transfer</option>
+              <option value="PETTY_CASH">Petty cash</option>
+            </select>
+          {% endif %}
+          <div class="action-buttons">
+            {% for action in allowed_actions %}
+              {% if action != "SUBMIT_ACCOUNTABILITY" %}
+                <button
+                  class="button {% if action == 'REJECT' %}danger{% else %}primary{% endif %}"
+                  name="action"
+                  value="{{ action }}"
+                  type="submit"
+                  data-loading-text="Updating..."
+                  {% if action == "REQUEST_REVISION" or action == "REJECT" %} formnovalidate{% endif %}
+                  {% if action == "REJECT" %} data-confirm="Reject this requisition? This action cannot be undone."{% endif %}
+                >{% if action == "REQUEST_REVISION" %}Request revision{% elif action == "FINALIZE_ACCOUNTABILITY" %}Validate and close{% elif action == "APPROVE" and requisition.status == "PENDING_FINANCE" %}Disburse funds{% elif action == "RESUBMIT" %}Submit{% else %}{{ action|title }}{% endif %}</button>
+              {% endif %}
+            {% endfor %}
+          </div>
+        </form>
+      {% endif %}
+    </section>
   {% endif %}
 </div>
-<!-- Accountability evidence appears after disbursement; workflow events remain auditable. -->
+
 {% if accountability %}
-<section class="panel">
-  <p class="eyebrow">LIQUIDATION</p><h2>Accountability submission</h2>
-  <dl class="details">
-    <div><dt>Actual spend</dt><dd>{{ requisition.currency }} {{ accountability.actual_amount_spent|floatformat:2 }}</dd></div>
-    <div><dt>Unspent balance</dt><dd>{{ requisition.currency }} {{ accountability.unspent_amount|floatformat:2 }}</dd></div>
-    <div><dt>Submitted</dt><dd>{{ accountability.submitted_at|date:"M j, Y H:i" }}</dd></div>
-    <div class="wide"><dt>Activity report</dt><dd class="preserve-lines">{{ accountability.activity_report }}</dd></div>
-    {% if accountability.receipt_file %}<div><dt>Receipt</dt><dd><a href="{% url 'protected-file' 'receipt' accountability.pk %}">Download receipt</a></dd></div>{% endif %}
-    {% if accountability.invoice_file %}<div><dt>Invoice</dt><dd><a href="{% url 'protected-file' 'invoice' accountability.pk %}">Download invoice</a></dd></div>{% endif %}
-  </dl>
-</section>
+  <section class="panel" aria-labelledby="accountability-heading">
+    <p class="eyebrow">Liquidation</p>
+    <h2 id="accountability-heading">Accountability submission</h2>
+    <dl class="details">
+      <div><dt>Actual spend</dt><dd class="cell-numeric">{{ requisition.currency }} {{ accountability.actual_amount_spent|floatformat:2 }}</dd></div>
+      <div><dt>Unspent balance</dt><dd class="cell-numeric">{{ requisition.currency }} {{ accountability.unspent_amount|floatformat:2 }}</dd></div>
+      <div><dt>Submitted</dt><dd>{{ accountability.submitted_at|date:"M j, Y H:i" }}</dd></div>
+      {% if accountability.receipt_reference %}<div><dt>Receipt reference</dt><dd>{{ accountability.receipt_reference }}</dd></div>{% endif %}
+      {% if accountability.invoice_reference %}<div><dt>Invoice reference</dt><dd>{{ accountability.invoice_reference }}</dd></div>{% endif %}
+      <div class="wide"><dt>Activity report</dt><dd class="preserve-lines">{{ accountability.activity_report }}</dd></div>
+      {% if accountability.receipt_file %}<div><dt>Receipt</dt><dd><a class="text-link" href="{% url 'protected-file' 'receipt' accountability.pk %}">Download receipt</a></dd></div>{% endif %}
+      {% if accountability.invoice_file %}<div><dt>Invoice</dt><dd><a class="text-link" href="{% url 'protected-file' 'invoice' accountability.pk %}">Download invoice</a></dd></div>{% endif %}
+    </dl>
+  </section>
 {% endif %}
-<section class="panel">
-  <div class="panel-heading"><div><p class="eyebrow">AUDIT HISTORY</p><h2>Status timeline</h2></div></div>
+
+<section class="panel" aria-labelledby="timeline-heading">
+  <div class="panel-heading">
+    <div>
+      <p class="eyebrow">Audit history</p>
+      <h2 id="timeline-heading">Status timeline</h2>
+    </div>
+  </div>
   {% if logs %}
     <ol class="timeline">
       {% for log in logs %}
-        <li><span class="timeline-mark"></span><div><div class="timeline-title">{{ log.get_action_display }} <span class="muted">· {{ log.get_new_status_display }}</span></div><p class="muted">{{ log.actor.get_full_name|default:log.actor.username }} · {{ log.timestamp|date:"M j, Y H:i" }}</p>{% if log.comments %}<p class="preserve-lines">{{ log.comments }}</p>{% endif %}</div></li>
+        <li>
+          <span class="timeline-mark" aria-hidden="true"></span>
+          <div>
+            <div class="timeline-title">{{ log.get_action_display }} <span class="muted">&middot; {{ log.get_new_status_display }}</span></div>
+            <p class="muted">{{ log.actor.get_full_name|default:log.actor.username }} &middot; {{ log.timestamp|date:"M j, Y H:i" }}</p>
+            {% if log.comments %}<p class="preserve-lines">{{ log.comments }}</p>{% endif %}
+          </div>
+        </li>
       {% endfor %}
     </ol>
   {% else %}
-    <p class="muted">No workflow actions recorded yet.</p>
+    <div class="empty-state">
+      <h3>No workflow actions recorded yet</h3>
+      <p>Audit trail events will appear here once this draft is submitted for review.</p>
+    </div>
   {% endif %}
 </section>
 {% endblock %}

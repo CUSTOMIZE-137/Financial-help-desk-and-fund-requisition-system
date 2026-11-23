@@ -1,55 +1,93 @@
 {% extends "requisitions/base.html" %}
 {% block title %}Dashboard · FinanceDesk{% endblock %}
+{% block meta_description %}Track your fund requisitions across drafting, multi-stage approvals, finance disbursement, and accountability closeout.{% endblock %}
+{% block og_title %}Dashboard · FinanceDesk{% endblock %}
+{% block twitter_title %}Dashboard · FinanceDesk{% endblock %}
 {% block content %}
-<!-- Overview counts and the latest requests visible to the signed-in user. -->
 <div class="page-heading">
   <div>
-    <p class="eyebrow">OVERVIEW</p>
+    <p class="eyebrow">Overview</p>
     <h1>Your workspace</h1>
     <p class="muted">Track fund requests through approval, disbursement, and closeout.</p>
   </div>
-  <div class="action-buttons" style="margin-top: 0;">
-    {% if request.user.role == "INTERNAL_AUDIT" %}<a class="button secondary" href="{% url 'internal-audit-report' %}">Generate audit report</a>{% endif %}
+  <div class="action-buttons">
+    {% if request.user.role == "INTERNAL_AUDIT" %}
+      <a class="button secondary" href="{% url 'internal-audit-report' %}">Generate audit report</a>
+    {% endif %}
     {% if request.user.role == "ADMIN" or request.user.is_superuser %}
       <a class="button secondary" href="{% url 'user-enrollment' %}">Enroll users</a>
     {% endif %}
     {% if request.user.role == "EMPLOYEE" or request.user.role == "ADMIN" or request.user.is_superuser %}
-      <a class="button primary" href="{% url 'requisition-create' %}">＋ New requisition</a>
+      <a class="button primary" href="{% url 'requisition-create' %}">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" aria-hidden="true"><line x1="12" y1="5" x2="12" y2="19"/><line x1="5" y1="12" x2="19" y2="12"/></svg>
+        <span>New requisition</span>
+      </a>
     {% endif %}
   </div>
 </div>
+
 <section class="stat-grid" aria-label="Requisition summary">
   <article class="stat-card"><span>Visible requests</span><strong>{{ counts.total }}</strong></article>
   <article class="stat-card"><span>In approval</span><strong>{{ counts.in_review }}</strong></article>
   <article class="stat-card"><span>Accountability</span><strong>{{ counts.accountability }}</strong></article>
   <article class="stat-card"><span>Completed</span><strong>{{ counts.completed }}</strong></article>
 </section>
-<section class="panel">
-  <!-- The view applies role-based filtering before supplying these rows. -->
+
+<section class="panel" aria-labelledby="recent-requisitions-heading">
   <div class="panel-heading">
-    <div><p class="eyebrow">RECENT ACTIVITY</p><h2>Requisitions</h2></div>
-    {% if show_approval_queue %}<a class="text-link" href="{% url 'approval-queue' %}">Open approval queue →</a>{% endif %}
+    <div>
+      <p class="eyebrow">Recent activity</p>
+      <h2 id="recent-requisitions-heading">Requisitions</h2>
+    </div>
+    {% if show_approval_queue %}
+      <a class="text-link" href="{% url 'approval-queue' %}">Open approval queue &rarr;</a>
+    {% endif %}
   </div>
   {% if requisitions %}
     <div class="table-wrap">
       <table>
-        <thead><tr><th>Request</th><th>Activity</th><th>Amount</th><th>Status</th><th>Submitted</th>{% if can_download_form %}<th>Filing</th>{% endif %}</tr></thead>
-        <tbody>
-        {% for item in requisitions %}
+        <thead>
           <tr>
-            <td><a class="table-link" href="{% url 'requisition-detail' item.pk %}">{{ item.title }}</a><small>{{ item.requestor.get_full_name|default:item.requestor.username }}</small></td>
-            <td><span class="activity-pill {{ item.activity_type|lower }}">{{ item.get_activity_type_display }}</span></td>
-            <td>{{ item.currency }} {{ item.amount|floatformat:2 }}</td>
-            <td><span class="badge">{{ item.get_status_display }}</span></td>
-            <td>{{ item.requested_at|date:"M j, Y" }}</td>
-            {% if can_download_form %}<td><a class="button secondary" href="{% url 'requisition-download' item.pk %}">Download form</a></td>{% endif %}
+            <th scope="col">Request</th>
+            <th scope="col">Activity</th>
+            <th scope="col">Amount</th>
+            <th scope="col">Status</th>
+            <th scope="col">Submitted</th>
+            {% if can_download_form %}<th scope="col">Filing</th>{% endif %}
           </tr>
-        {% endfor %}
+        </thead>
+        <tbody>
+          {% for item in requisitions %}
+            <tr>
+              <td class="cell-title">
+                <a class="table-link" href="{% url 'requisition-detail' item.pk %}">{{ item.title }}</a>
+                <small>{{ item.requestor.get_full_name|default:item.requestor.username }}</small>
+              </td>
+              <td><span class="activity-pill {{ item.activity_type|lower }}">{{ item.get_activity_type_display }}</span></td>
+              <td class="cell-numeric">{{ item.currency }} {{ item.amount|floatformat:2 }}</td>
+              <td><span class="badge status-{{ item.status|lower }}">{{ item.get_status_display }}</span></td>
+              <td class="cell-nowrap">{{ item.requested_at|date:"M j, Y" }}</td>
+              {% if can_download_form %}
+                <td class="cell-nowrap"><a class="button secondary sm" href="{% url 'requisition-download' item.pk %}">Download form</a></td>
+              {% endif %}
+            </tr>
+          {% endfor %}
         </tbody>
       </table>
     </div>
+    {% if counts.total > requisitions|length %}
+      <p class="table-caption">Showing the {{ requisitions|length }} most recent of {{ counts.total }} visible requests.</p>
+    {% endif %}
   {% else %}
-    <div class="empty-state"><h3>No requests to show yet</h3><p>Create a requisition or check back when one is assigned to you.</p></div>
+    <div class="empty-state">
+      <h3>No requests to show yet</h3>
+      <p>Create a new fund requisition or check back once a request is routed to your role.</p>
+      {% if request.user.role == "EMPLOYEE" or request.user.role == "ADMIN" or request.user.is_superuser %}
+        <div class="empty-state-actions">
+          <a class="button primary" href="{% url 'requisition-create' %}">Create your first requisition</a>
+        </div>
+      {% endif %}
+    </div>
   {% endif %}
 </section>
 {% endblock %}

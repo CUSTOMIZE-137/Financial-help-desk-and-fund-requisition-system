@@ -1,0 +1,17 @@
+{% extends "requisitions/base.html" %}
+{% block title %}Bad request (400) · FinanceDesk{% endblock %}
+{% block meta_description %}The request could not be processed by FinanceDesk. Please check the URL or submitted details and try again.{% endblock %}
+{% block meta_robots %}noindex, nofollow{% endblock %}
+{% block og_title %}Bad request · FinanceDesk{% endblock %}
+{% block twitter_title %}Bad request · FinanceDesk{% endblock %}
+{% block content %}
+<section class="error-card" aria-labelledby="error-400-heading">
+  <span class="error-code">ERROR 400</span>
+  <h1 id="error-400-heading">We couldn't process that request</h1>
+  <p>The link or form data appears to be malformed or incomplete. Return to your workspace and try again.</p>
+  <div class="empty-state-actions">
+    <a class="button primary" href="{% url 'dashboard' %}">Go to dashboard</a>
+    <a class="button secondary" href="{% url 'login' %}">Sign in</a>
+  </div>
+</section>
+{% endblock %}

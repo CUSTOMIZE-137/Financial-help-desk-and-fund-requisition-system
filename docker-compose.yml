@@ -1,15 +1,66 @@
+name: financial-helpdesk
+
+x-app-env: &app-env
+  DJANGO_DEBUG: ${DJANGO_DEBUG:-False}
+  DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-local-docker-dev-secret-change-in-production}
+  DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1}
+  CSRF_TRUSTED_ORIGINS: ${CSRF_TRUSTED_ORIGINS:-http://localhost:${APP_PORT:-8001},http://127.0.0.1:${APP_PORT:-8001}}
+  # Defaults allow plain-HTTP login locally; set True and 31536000 behind Caddy HTTPS on EC2.
+  SESSION_COOKIE_SECURE: ${SESSION_COOKIE_SECURE:-False}
+  CSRF_COOKIE_SECURE: ${CSRF_COOKIE_SECURE:-False}
+  SECURE_HSTS_SECONDS: ${SECURE_HSTS_SECONDS:-0}
+  SECURE_SSL_REDIRECT: ${SECURE_SSL_REDIRECT:-False}
+  DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@db:5432/${POSTGRES_DB:-financial_helpdesk}}
+  REDIS_URL: ${DOCKER_REDIS_URL:-redis://redis:6379/1}
+  STORAGE_BACKEND: ${STORAGE_BACKEND:-shared_fs}
+  MEDIA_ROOT: /app/media
+  AWS_STORAGE_BUCKET_NAME: ${AWS_STORAGE_BUCKET_NAME:-}
+  AWS_S3_REGION_NAME: ${AWS_S3_REGION_NAME:-us-east-1}
+  AWS_S3_ENDPOINT_URL: ${AWS_S3_ENDPOINT_URL:-}
+  AWS_ACCESS_KEY_ID: ${AWS_ACCESS_KEY_ID:-}
+  AWS_SECRET_ACCESS_KEY: ${AWS_SECRET_ACCESS_KEY:-}
+  AWS_LOCATION: ${AWS_LOCATION:-media}
+  AWS_QUERYSTRING_AUTH: ${AWS_QUERYSTRING_AUTH:-True}
+  STORAGE_USE_SIGNED_REDIRECT: ${STORAGE_USE_SIGNED_REDIRECT:-False}
+  BACKGROUND_TASK_MODE: ${BACKGROUND_TASK_MODE:-db_queue}
+  WORKFLOW_EMAIL_NOTIFICATIONS: ${WORKFLOW_EMAIL_NOTIFICATIONS:-False}
+  MAX_UPLOAD_SIZE_MB: ${MAX_UPLOAD_SIZE_MB:-15}
+  SITE_NAME: ${SITE_NAME:-FinanceDesk}
+  ORGANIZATION_NAME: ${ORGANIZATION_NAME:-Mukisa Foundation}
+  SITE_URL: ${SITE_URL:-http://localhost:${APP_PORT:-8001}}
+  CANONICAL_SITE_URL: ${CANONICAL_SITE_URL:-}
+  DEFAULT_FROM_EMAIL: ${DEFAULT_FROM_EMAIL:-noreply@financedesk.local}
+  EMAIL_HOST: ${EMAIL_HOST:-}
+  EMAIL_PORT: ${EMAIL_PORT:-587}
+  EMAIL_HOST_USER: ${EMAIL_HOST_USER:-}
+  EMAIL_HOST_PASSWORD: ${EMAIL_HOST_PASSWORD:-}
+  EMAIL_USE_TLS: ${EMAIL_USE_TLS:-True}
+  EMAIL_USE_SSL: ${EMAIL_USE_SSL:-False}
+  GUNICORN_WORKERS: ${GUNICORN_WORKERS:-3}
+  GUNICORN_THREADS: ${GUNICORN_THREADS:-2}
+  GUNICORN_TIMEOUT: ${GUNICORN_TIMEOUT:-60}
+  GUNICORN_FORWARDED_ALLOW_IPS: ${GUNICORN_FORWARDED_ALLOW_IPS:-*}
+  LOGIN_LOCKOUT_THRESHOLD: ${LOGIN_LOCKOUT_THRESHOLD:-5}
+  LOGIN_LOCKOUT_WINDOW_SECONDS: ${LOGIN_LOCKOUT_WINDOW_SECONDS:-900}
+  LOGIN_LOCKOUT_DURATION_SECONDS: ${LOGIN_LOCKOUT_DURATION_SECONDS:-900}
+  LOGIN_IP_RATE_LIMIT: ${LOGIN_IP_RATE_LIMIT:-20}
+  LOGIN_IP_RATE_WINDOW_SECONDS: ${LOGIN_IP_RATE_WINDOW_SECONDS:-300}
+  LOGIN_TRUSTED_PROXY_COUNT: ${LOGIN_TRUSTED_PROXY_COUNT:-0}
+
 services:
   db:
     image: postgres:16-alpine
     restart: unless-stopped
     environment:
-      POSTGRES_DB: ${DB_NAME:-financial_helpdesk}
-      POSTGRES_USER: ${DB_USER:-postgres}
-      POSTGRES_PASSWORD: ${DB_PASSWORD:-postgres}
+      POSTGRES_DB: ${POSTGRES_DB:-financial_helpdesk}
+      POSTGRES_USER: ${POSTGRES_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-postgres}
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    networks:
+      - internal
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-financial_helpdesk}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-postgres} -d ${POSTGRES_DB:-financial_helpdesk}"]
       interval: 10s
       timeout: 5s
       retries: 5
@@ -17,6 +68,9 @@ services:
   redis:
     image: redis:7-alpine
     restart: unless-stopped
+    command: ["redis-server", "--maxmemory", "${REDIS_MAXMEMORY:-128mb}", "--maxmemory-policy", "allkeys-lru"]
+    networks:
+      - internal
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 10s
@@ -26,23 +80,32 @@ services:
   web:
     build: .
     restart: unless-stopped
-    command: >
-      sh -c "python manage.py migrate --noinput &&
-             gunicorn financial_helpdesk.wsgi:application --bind 0.0.0.0:8000 --workers 3 --timeout 60 --access-logfile -"
+    command:
+      - sh
+      - -c
+      - >
+        python manage.py migrate --noinput &&
+        exec gunicorn financial_helpdesk.wsgi:application
+        --bind 0.0.0.0:8000
+        --workers "${GUNICORN_WORKERS:-3}"
+        --threads "${GUNICORN_THREADS:-2}"
+        --timeout "${GUNICORN_TIMEOUT:-60}"
+        --forwarded-allow-ips="${GUNICORN_FORWARDED_ALLOW_IPS:-*}"
+        --access-logfile -
+        --error-logfile -
+    # Bind to loopback on port 8001 by default so local runs work at http://localhost:8001
+    # without colliding with a co-hosted system on port 8000, and EC2 deployments only expose
+    # the app through Caddy.
     ports:
-      - "8000:8000"
+      - "${APP_BIND_IP:-127.0.0.1}:${APP_PORT:-8001}:8000"
     environment:
-      DJANGO_DEBUG: ${DJANGO_DEBUG:-False}
-      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-replace-with-production-secret-key}
-      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1}
-      DATABASE_URL: postgresql://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@db:5432/${DB_NAME:-financial_helpdesk}
-      REDIS_URL: redis://redis:6379/1
-      STORAGE_BACKEND: ${STORAGE_BACKEND:-shared_fs}
-      MEDIA_ROOT: /app/media
-      BACKGROUND_TASK_MODE: ${BACKGROUND_TASK_MODE:-db_queue}
-      SITE_URL: ${SITE_URL:-http://localhost:8000}
+      <<: *app-env
     volumes:
       - shared_media:/app/media
+    networks:
+      internal:
+        aliases:
+          - financedesk-web
     depends_on:
       db:
         condition: service_healthy
@@ -52,24 +115,37 @@ services:
   worker:
     build: .
     restart: unless-stopped
-    command: python manage.py run_worker --poll-interval 2
+    command: ["python", "manage.py", "run_worker", "--poll-interval", "2"]
     environment:
-      DJANGO_DEBUG: ${DJANGO_DEBUG:-False}
-      DJANGO_SECRET_KEY: ${DJANGO_SECRET_KEY:-replace-with-production-secret-key}
-      DJANGO_ALLOWED_HOSTS: ${DJANGO_ALLOWED_HOSTS:-localhost,127.0.0.1}
-      DATABASE_URL: postgresql://${DB_USER:-postgres}:${DB_PASSWORD:-postgres}@db:5432/${DB_NAME:-financial_helpdesk}
-      REDIS_URL: redis://redis:6379/1
-      STORAGE_BACKEND: ${STORAGE_BACKEND:-shared_fs}
-      MEDIA_ROOT: /app/media
+      <<: *app-env
       BACKGROUND_TASK_MODE: db_queue
-      SITE_URL: ${SITE_URL:-http://localhost:8000}
     volumes:
       - shared_media:/app/media
+    networks:
+      - internal
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import django; django.setup(); from django.db import connection; connection.ensure_connection()",
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
     depends_on:
       db:
         condition: service_healthy
       redis:
         condition: service_healthy
+      web:
+        condition: service_healthy
+
+networks:
+  internal:
+    driver: bridge
 
 volumes:
   postgres_data:
