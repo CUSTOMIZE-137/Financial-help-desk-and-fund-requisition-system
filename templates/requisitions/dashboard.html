@@ -26,23 +26,80 @@
   </div>
 </div>
 
+{% if counts.my_queue > 0 and show_approval_queue or counts.action_needed > 0 %}
+  <aside class="resume-banner" aria-label="Action needed">
+    <div class="resume-banner-copy">
+      <p class="eyebrow">Action needed</p>
+      <p class="resume-banner-text">
+        {% if counts.my_queue > 0 and show_approval_queue %}
+          <strong>{{ counts.my_queue }}</strong> request{{ counts.my_queue|pluralize }} waiting for your approval{% if counts.action_needed > 0 %}; {% endif %}
+        {% endif %}
+        {% if counts.action_needed > 0 %}
+          <strong>{{ counts.action_needed }}</strong> of your request{{ counts.action_needed|pluralize }} need{{ counts.action_needed|pluralize:"s," }} follow-up
+          ({% if counts.own_revisions %}{{ counts.own_revisions }} revision{{ counts.own_revisions|pluralize }}{% endif %}{% if counts.own_revisions and counts.own_disbursed %}, {% endif %}{% if counts.own_disbursed %}{{ counts.own_disbursed }} awaiting accountability{% endif %}{% if counts.own_drafts %}{% if counts.own_revisions or counts.own_disbursed %}, {% endif %}{{ counts.own_drafts }} draft{{ counts.own_drafts|pluralize }}{% endif %}).
+        {% endif %}
+      </p>
+    </div>
+    <div class="resume-banner-actions">
+      {% if counts.my_queue > 0 and show_approval_queue %}
+        <a class="button approve sm" href="{% url 'approval-queue' %}">Review approval queue ({{ counts.my_queue }})</a>
+      {% endif %}
+      {% if counts.action_needed > 0 %}
+        <a class="button secondary sm" href="{% url 'dashboard' %}?status=action_needed">View my action items</a>
+      {% endif %}
+    </div>
+  </aside>
+{% endif %}
+
 <section class="stat-grid" aria-label="Requisition summary">
-  <article class="stat-card"><span>Visible requests</span><strong>{{ counts.total }}</strong></article>
-  <article class="stat-card"><span>In approval</span><strong>{{ counts.in_review }}</strong></article>
-  <article class="stat-card"><span>Accountability</span><strong>{{ counts.accountability }}</strong></article>
-  <article class="stat-card"><span>Completed</span><strong>{{ counts.completed }}</strong></article>
+  <a class="stat-card{% if not status_filter %} is-active{% endif %}" href="{% url 'dashboard' %}{% if search_query %}?q={{ search_query|urlencode }}{% endif %}"{% if not status_filter %} aria-current="true"{% endif %}>
+    <span>Visible requests</span>
+    <strong>{{ counts.total }}</strong>
+  </a>
+  <a class="stat-card{% if status_filter == 'in_review' %} is-active{% endif %}" href="{% url 'dashboard' %}?status=in_review{% if search_query %}&amp;q={{ search_query|urlencode }}{% endif %}"{% if status_filter == 'in_review' %} aria-current="true"{% endif %}>
+    <span>In approval</span>
+    <strong>{{ counts.in_review }}</strong>
+  </a>
+  <a class="stat-card{% if status_filter == 'accountability' %} is-active{% endif %}" href="{% url 'dashboard' %}?status=accountability{% if search_query %}&amp;q={{ search_query|urlencode }}{% endif %}"{% if status_filter == 'accountability' %} aria-current="true"{% endif %}>
+    <span>Accountability</span>
+    <strong>{{ counts.accountability }}</strong>
+  </a>
+  <a class="stat-card{% if status_filter == 'completed' %} is-active{% endif %}" href="{% url 'dashboard' %}?status=completed{% if search_query %}&amp;q={{ search_query|urlencode }}{% endif %}"{% if status_filter == 'completed' %} aria-current="true"{% endif %}>
+    <span>Completed</span>
+    <strong>{{ counts.completed }}</strong>
+  </a>
 </section>
 
 <section class="panel" aria-labelledby="recent-requisitions-heading">
   <div class="panel-heading">
     <div>
-      <p class="eyebrow">Recent activity</p>
+      <p class="eyebrow">{% if is_filtered %}Filtered view{% else %}Recent activity{% endif %}</p>
       <h2 id="recent-requisitions-heading">Requisitions</h2>
     </div>
     {% if show_approval_queue %}
-      <a class="text-link" href="{% url 'approval-queue' %}">Open approval queue &rarr;</a>
+      <a class="text-link" href="{% url 'approval-queue' %}">Open approval queue{% if counts.my_queue %} ({{ counts.my_queue }}){% endif %} &rarr;</a>
     {% endif %}
   </div>
+
+  <div class="dashboard-toolbar">
+    <nav class="filter-pills" aria-label="Filter requisitions by status">
+      <a class="filter-pill{% if not status_filter %} is-active{% endif %}" href="{% url 'dashboard' %}{% if search_query %}?q={{ search_query|urlencode }}{% endif %}"{% if not status_filter %} aria-current="true"{% endif %}>All</a>
+      <a class="filter-pill{% if status_filter == 'action_needed' %} is-active{% endif %}" href="{% url 'dashboard' %}?status=action_needed{% if search_query %}&amp;q={{ search_query|urlencode }}{% endif %}"{% if status_filter == 'action_needed' %} aria-current="true"{% endif %}>Action needed{% if counts.action_needed %} ({{ counts.action_needed }}){% endif %}</a>
+      <a class="filter-pill{% if status_filter == 'in_review' %} is-active{% endif %}" href="{% url 'dashboard' %}?status=in_review{% if search_query %}&amp;q={{ search_query|urlencode }}{% endif %}"{% if status_filter == 'in_review' %} aria-current="true"{% endif %}>In approval</a>
+      <a class="filter-pill{% if status_filter == 'accountability' %} is-active{% endif %}" href="{% url 'dashboard' %}?status=accountability{% if search_query %}&amp;q={{ search_query|urlencode }}{% endif %}"{% if status_filter == 'accountability' %} aria-current="true"{% endif %}>Accountability</a>
+      <a class="filter-pill{% if status_filter == 'completed' %} is-active{% endif %}" href="{% url 'dashboard' %}?status=completed{% if search_query %}&amp;q={{ search_query|urlencode }}{% endif %}"{% if status_filter == 'completed' %} aria-current="true"{% endif %}>Completed</a>
+    </nav>
+    <form class="search-form" method="get" action="{% url 'dashboard' %}" role="search" aria-label="Search requisitions">
+      {% if status_filter %}<input type="hidden" name="status" value="{{ status_filter }}">{% endif %}
+      <label class="visually-hidden" for="dashboard-search">Search requisitions</label>
+      <input id="dashboard-search" type="search" name="q" value="{{ search_query }}" placeholder="Search title, #ID, requester, or voucher">
+      <button class="button secondary sm" type="submit">Search</button>
+      {% if is_filtered %}
+        <a class="button ghost sm" href="{% url 'dashboard' %}">Reset</a>
+      {% endif %}
+    </form>
+  </div>
+
   {% if requisitions %}
     <div class="table-wrap">
       <table>
@@ -61,7 +118,7 @@
             <tr>
               <td class="cell-title">
                 <a class="table-link" href="{% url 'requisition-detail' item.pk %}">{{ item.title }}</a>
-                <small>{{ item.requestor.get_full_name|default:item.requestor.username }}</small>
+                <small>#{{ item.pk }} &middot; {{ item.requestor.get_full_name|default:item.requestor.username }}</small>
               </td>
               <td><span class="activity-pill {{ item.activity_type|lower }}">{{ item.get_activity_type_display }}</span></td>
               <td class="cell-numeric">{{ item.currency }} {{ item.amount|floatformat:2 }}</td>
@@ -75,9 +132,28 @@
         </tbody>
       </table>
     </div>
-    {% if counts.total > requisitions|length %}
-      <p class="table-caption">Showing the {{ requisitions|length }} most recent of {{ counts.total }} visible requests.</p>
-    {% endif %}
+    <div class="table-footer">
+      <p class="table-caption">Showing {{ range_start }}&ndash;{{ range_end }} of {{ filtered_total }} request{{ filtered_total|pluralize }}{% if is_filtered %} matching your filters{% endif %}.</p>
+      {% if total_pages > 1 %}
+        <nav class="pagination" aria-label="Requisitions pagination">
+          {% if has_prev %}
+            <a class="button secondary sm" href="{% url 'dashboard' %}?page={{ prev_page }}{% if status_filter %}&amp;status={{ status_filter|urlencode }}{% endif %}{% if search_query %}&amp;q={{ search_query|urlencode }}{% endif %}">&larr; Previous</a>
+          {% endif %}
+          <span class="pagination-status">Page {{ page_number }} of {{ total_pages }}</span>
+          {% if has_next %}
+            <a class="button secondary sm" href="{% url 'dashboard' %}?page={{ next_page }}{% if status_filter %}&amp;status={{ status_filter|urlencode }}{% endif %}{% if search_query %}&amp;q={{ search_query|urlencode }}{% endif %}">Next &rarr;</a>
+          {% endif %}
+        </nav>
+      {% endif %}
+    </div>
+  {% elif is_filtered %}
+    <div class="empty-state">
+      <h3>No matching requests found</h3>
+      <p>Try clearing your search term or switching to another status filter.</p>
+      <div class="empty-state-actions">
+        <a class="button secondary" href="{% url 'dashboard' %}">Clear all filters</a>
+      </div>
+    </div>
   {% else %}
     <div class="empty-state">
       <h3>No requests to show yet</h3>

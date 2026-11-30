@@ -40,34 +40,79 @@
               <td><span class="badge status-{{ item.requisition.status|lower }}">{{ item.requisition.get_status_display }}</span></td>
               <td>
                 <div class="queue-actions">
-                  {% if item.can_download_form %}
-                    <a class="button secondary sm" href="{% url 'requisition-download' item.requisition.pk %}">Download form</a>
+                  <div class="queue-primary-row">
+                    {% for action in item.allowed_actions %}
+                      {% if action == "APPROVE" or action == "FINALIZE_ACCOUNTABILITY" %}
+                        <form class="queue-action-form" method="post" action="{% url 'requisition-action' item.requisition.pk %}">
+                          {% csrf_token %}
+                          {% if action == "APPROVE" and item.requisition.status == "PENDING_FINANCE" %}
+                            <label class="visually-hidden" for="disbursement-method-{{ item.requisition.pk }}">Disbursement method</label>
+                            <select id="disbursement-method-{{ item.requisition.pk }}" name="disbursement_method" required>
+                              <option value="">Select payment method</option>
+                              <option value="BANK_TRANSFER">Bank transfer</option>
+                              <option value="PETTY_CASH">Petty cash</option>
+                            </select>
+                          {% endif %}
+                          <button
+                            class="button approve sm"
+                            name="action"
+                            value="{{ action }}"
+                            type="submit"
+                            data-loading-text="Processing..."
+                          >{% if action == "FINALIZE_ACCOUNTABILITY" %}Validate &amp; close{% elif item.requisition.status == "PENDING_FINANCE" %}Disburse funds{% else %}Approve{% endif %}</button>
+                        </form>
+                      {% endif %}
+                    {% endfor %}
+                    {% if item.can_download_form %}
+                      <a class="button secondary sm" href="{% url 'requisition-download' item.requisition.pk %}">Download form</a>
+                    {% endif %}
+                  </div>
+
+                  {% if "REQUEST_REVISION" in item.allowed_actions or "REJECT" in item.allowed_actions %}
+                    <details class="queue-more-actions">
+                      <summary class="button ghost sm">Revise or reject</summary>
+                      <form class="queue-decision-panel" method="post" action="{% url 'requisition-action' item.requisition.pk %}">
+                        {% csrf_token %}
+                        <label class="visually-hidden" for="queue-comment-{{ item.requisition.pk }}">Reason for revision or rejection</label>
+                        <input
+                          id="queue-comment-{{ item.requisition.pk }}"
+                          name="comments"
+                          type="text"
+                          placeholder="Add required reason..."
+                          autocomplete="off"
+                        >
+                        <div id="queue-comment-error-{{ item.requisition.pk }}" class="field-errors" role="alert" hidden></div>
+                        <div class="queue-decision-buttons">
+                          {% if "REQUEST_REVISION" in item.allowed_actions %}
+                            <button
+                              class="button secondary sm"
+                              name="action"
+                              value="REQUEST_REVISION"
+                              type="submit"
+                              data-require-comment="queue-comment-{{ item.requisition.pk }}"
+                              data-comment-error="queue-comment-error-{{ item.requisition.pk }}"
+                              data-loading-text="Sending..."
+                            >Request revision</button>
+                          {% endif %}
+                          {% if "REJECT" in item.allowed_actions %}
+                            <button
+                              class="button danger-outline sm"
+                              name="action"
+                              value="REJECT"
+                              type="submit"
+                              data-require-comment="queue-comment-{{ item.requisition.pk }}"
+                              data-comment-error="queue-comment-error-{{ item.requisition.pk }}"
+                              data-confirm="Reject requisition #{{ item.requisition.pk }} ('{{ item.requisition.title }}')? This cannot be undone."
+                              data-confirm-title="Reject requisition?"
+                              data-confirm-label="Reject requisition"
+                              data-confirm-danger="true"
+                              data-loading-text="Rejecting..."
+                            >Reject</button>
+                          {% endif %}
+                        </div>
+                      </form>
+                    </details>
                   {% endif %}
-                  {% for action in item.allowed_actions %}
-                    <form class="queue-action-form" method="post" action="{% url 'requisition-action' item.requisition.pk %}">
-                      {% csrf_token %}
-                      {% if action == "APPROVE" and item.requisition.status == "PENDING_FINANCE" %}
-                        <label class="visually-hidden" for="disbursement-method-{{ item.requisition.pk }}">Disbursement method</label>
-                        <select id="disbursement-method-{{ item.requisition.pk }}" name="disbursement_method" required>
-                          <option value="">Select payment method</option>
-                          <option value="BANK_TRANSFER">Bank transfer</option>
-                          <option value="PETTY_CASH">Petty cash</option>
-                        </select>
-                      {% endif %}
-                      {% if action == "REQUEST_REVISION" or action == "REJECT" %}
-                        <label class="visually-hidden" for="comment-{{ action }}-{{ item.requisition.pk }}">Comment for {{ action|title }}</label>
-                        <input id="comment-{{ action }}-{{ item.requisition.pk }}" name="comments" type="text" placeholder="Comment required" required>
-                      {% endif %}
-                      <button
-                        class="button sm {% if action == 'REJECT' %}danger{% else %}primary{% endif %}"
-                        name="action"
-                        value="{{ action }}"
-                        type="submit"
-                        data-loading-text="Processing..."
-                        {% if action == 'REJECT' %}data-confirm="Reject this requisition? This action cannot be undone."{% endif %}
-                      >{% if action == "REQUEST_REVISION" %}Request revision{% elif action == "FINALIZE_ACCOUNTABILITY" %}Validate and close{% elif action == "APPROVE" and item.requisition.status == "PENDING_FINANCE" %}Disburse funds{% else %}{{ action|title }}{% endif %}</button>
-                    </form>
-                  {% endfor %}
                 </div>
               </td>
             </tr>

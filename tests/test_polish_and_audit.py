@@ -420,3 +420,152 @@ class SitePolishAndAuditTests(TestCase):
                         (200, 302),
                         f"Broken link '{href}' (resolved '{target}') found on {start_url} -> HTTP {link_resp.status_code}",
                     )
+
+    def test_dashboard_search_status_filter_pagination_and_action_needed_banner(self):
+        """Dashboard exposes search, status filtering, pagination past 10 rows, and Zeigarnik resume banner."""
+        for idx in range(12):
+            Requisition.objects.create(
+                requestor=self.employee,
+                title=f"Bulk Request {idx + 1}",
+                description="Support community activity.",
+                amount=Decimal("100000.00"),
+                currency="UGX",
+                department="Programs",
+                indicator="Indicator tracked",
+                status=Requisition.STATUS_PENDING_SUPERVISOR if idx % 2 == 0 else Requisition.STATUS_COMPLETED,
+            )
+
+        self.client.force_login(self.employee)
+
+        # Page 1 shows 10 items + pagination link to page 2 + Action needed banner (for self.requisition draft)
+        page1 = self.client.get(reverse("dashboard"))
+        self.assertEqual(page1.status_code, 200)
+        self.assertContains(page1, "Page 1 of 2")
+        self.assertContains(page1, "Action needed")
+        self.assertContains(page1, "View my action items")
+
+        # Page 2 reaches older items beyond the first 10
+        page2 = self.client.get(reverse("dashboard"), {"page": "2"})
+        self.assertEqual(page2.status_code, 200)
+        self.assertContains(page2, "Page 2 of 2")
+
+        # Search by #ID and by title keyword
+        id_search = self.client.get(reverse("dashboard"), {"q": f"#{self.requisition.pk}"})
+        self.assertEqual(id_search.status_code, 200)
+        self.assertContains(id_search, "Annual Youth Outreach")
+        self.assertNotContains(id_search, "Bulk Request 1")
+
+        title_search = self.client.get(reverse("dashboard"), {"q": "Nutrition Clinic"})
+        self.assertEqual(title_search.status_code, 200)
+        self.assertContains(title_search, "Annual Youth Outreach")
+        self.assertNotContains(title_search, "Bulk Request 2")
+
+        # Filter to action_needed returns only drafts/revisions/disbursed owned by user
+        action_resp = self.client.get(reverse("dashboard"), {"status": "action_needed"})
+        self.assertEqual(action_resp.status_code, 200)
+        self.assertContains(action_resp, "Annual Youth Outreach")
+        self.assertNotContains(action_resp, "Bulk Request 2")
+
+    def test_workflow_stepper_action_hierarchy_and_approval_queue_progressive_disclosure(self):
+        """Detail shows workflow stepper and 3-tier action hierarchy; queue uses progressive disclosure."""
+        supervisor = User.objects.create_user(
+            username="ux_supervisor",
+            email="sup@example.org",
+            password="test-password-123",
+            first_name="Samuel",
+            last_name="Okello",
+            role=User.ROLE_SUPERVISOR,
+            department="Programs",
+        )
+        pending_req = Requisition.objects.create(
+            requestor=self.employee,
+            title="Clinic Equipment Requisition",
+            description="Purchase essential diagnostic supplies.",
+            amount=Decimal("850000.00"),
+            currency="UGX",
+            department="Programs",
+            indicator="4 clinics equipped",
+            status=Requisition.STATUS_PENDING_SUPERVISOR,
+        )
+
+        self.client.force_login(supervisor)
+
+        detail = self.client.get(reverse("requisition-detail", args=[pending_req.pk]))
+        self.assertEqual(detail.status_code, 200)
+        self.assertContains(detail, "Workflow progress")
+        self.assertContains(detail, "Program approval track")
+        self.assertContains(detail, 'aria-current="step"')
+        self.assertContains(detail, 'class="button approve full"')
+        self.assertContains(detail, 'class="button secondary full"')
+        self.assertContains(detail, 'class="action-danger-zone"')
+        self.assertContains(detail, 'class="button danger-outline full"')
+        self.assertContains(detail, 'id="confirm-dialog"')
+
+        queue = self.client.get(reverse("approval-queue"))
+        self.assertEqual(queue.status_code, 200)
+        self.assertContains(queue, 'class="button approve sm"')
+        self.assertContains(queue, 'class="queue-more-actions"')
+        self.assertContains(queue, "Revise or reject")
+        self.assertContains(queue, f'id="queue-comment-{pending_req.pk}"')
+
+    def test_postel_comma_normalization_prefilled_team_lead_and_human_month_names(self):
+        """Forms tolerate comma-formatted amounts, prefill team lead, and render readable month names."""
+        self.client.force_login(self.employee)
+
+        # Prefilled team_lead on create page + chunked fieldset structure
+        create_get = self.client.get(reverse("requisition-create"))
+        self.assertEqual(create_get.status_code, 200)
+        self.assertContains(create_get, 'value="Amina Kigozi"')
+        self.assertContains(create_get, "1. Core request")
+        self.assertContains(create_get, "2. Program &amp; monitoring details")
+
+        # Submitting comma-formatted UGX budget succeeds
+        create_post = self.client.post(
+            reverse("requisition-create"),
+            {
+                "activity_type": Requisition.ACTIVITY_ADMINISTRATIVE,
+                "title": "Office Internet Renewal",
+                "description": "Quarterly fiber link subscription.",
+                "item_description[]": ["Fiber internet (3 months)"],
+                "quantity[]": ["3"],
+                "unit_cost[]": ["1,250,000"],
+                "action_type": "draft",
+            },
+        )
+        self.assertEqual(create_post.status_code, 302)
+        created = Requisition.objects.get(title="Office Internet Renewal")
+        self.assertEqual(created.amount, Decimal("3750000.00"))
+
+        # Accountability accepts comma-formatted spend
+        disbursed = Requisition.objects.create(
+            requestor=self.employee,
+            title="Workshop Venue",
+            description="Hall rental for training.",
+            amount=Decimal("500000.00"),
+            currency="UGX",
+            department="Programs",
+            indicator="1 workshop held",
+            status=Requisition.STATUS_DISBURSED,
+        )
+        acc_post = self.client.post(
+            reverse("accountability-create", args=[disbursed.pk]),
+            {
+                "actual_amount_spent": "425,000.50",
+                "activity_report": "Completed training workshop with 40 attendees.",
+                "receipt_reference": "RCPT-2026-901",
+            },
+        )
+        self.assertEqual(acc_post.status_code, 302)
+        disbursed.refresh_from_db()
+        self.assertEqual(disbursed.status, Requisition.STATUS_AWAITING_ACCOUNTABILITY)
+        self.assertEqual(
+            disbursed.accountability_submissions.first().actual_amount_spent,
+            Decimal("425000.50"),
+        )
+
+        # Internal audit report renders month names instead of raw 1-12 digits
+        self.client.force_login(self.auditor)
+        report = self.client.get(reverse("internal-audit-report"))
+        self.assertEqual(report.status_code, 200)
+        self.assertContains(report, ">January</option>")
+        self.assertContains(report, ">December</option>")

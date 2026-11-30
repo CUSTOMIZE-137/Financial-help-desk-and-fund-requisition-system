@@ -29,7 +29,7 @@
   <meta name="twitter:description" content="{% block twitter_description %}Submit activity budgets, route multi-stage approvals, issue disbursements, and verify audit-ready liquidations in one workspace.{% endblock %}">
   <meta name="twitter:image" content="{{ og_image_url }}">
   <meta name="twitter:image:alt" content="{{ site_name }} — {{ organization_name }} Fund Requisition Portal">
-  <link rel="stylesheet" href="{% static 'css/app.css' %}?v=3">
+  <link rel="stylesheet" href="{% static 'css/app.css' %}?v=4">
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -88,7 +88,18 @@
     {% block content %}{% endblock %}
   </main>
   <footer class="footer">{{ organization_name }} &middot; Financial Help Desk &amp; Fund Requisition System</footer>
-  <script defer src="{% static 'js/app.js' %}?v=1"></script>
+  <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-dialog-title" aria-describedby="confirm-dialog-message">
+    <div class="confirm-dialog-header">
+      <h2 id="confirm-dialog-title">Confirm action</h2>
+      <button type="button" class="dialog-close" data-dialog-cancel aria-label="Close dialog">&times;</button>
+    </div>
+    <p id="confirm-dialog-message" class="confirm-dialog-body"></p>
+    <div class="confirm-dialog-actions">
+      <button type="button" class="button secondary" data-dialog-cancel>Cancel</button>
+      <button type="button" class="button primary" data-dialog-confirm>Confirm</button>
+    </div>
+  </dialog>
+  <script defer src="{% static 'js/app.js' %}?v=2"></script>
   {% if enable_vercel_speed_insights %}
     <script>
       window.si = window.si || function () { (window.siq = window.siq || []).push(arguments); };

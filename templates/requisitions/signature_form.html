@@ -29,9 +29,12 @@
             {% csrf_token %}
             <input type="hidden" name="signature_action" value="remove">
             <button
-              class="button secondary sm"
+              class="button danger-outline sm"
               type="submit"
               data-confirm="Remove your saved e-signature? Future PDFs will not include your signature until you upload a new one."
+              data-confirm-title="Remove saved e-signature?"
+              data-confirm-label="Remove signature"
+              data-confirm-danger="true"
               data-loading-text="Removing..."
             >Remove saved signature</button>
           </form>
@@ -52,6 +55,7 @@
           <div class="field-errors" role="alert">{{ form.signature_image.errors }}</div>
         {% endif %}
         <div id="signature-client-error" class="field-errors" role="alert" hidden></div>
+        <p id="signature-processing-status" class="help-text" role="status" aria-live="polite" hidden></p>
       </div>
 
       <div id="cleaned-preview-wrap" class="signature-preview-wrap" hidden>
@@ -74,6 +78,7 @@
     const previewWrap = document.getElementById("cleaned-preview-wrap");
     const canvas = document.getElementById("signature-clean-canvas");
     const clientError = document.getElementById("signature-client-error");
+    const statusText = document.getElementById("signature-processing-status");
     const submitBtn = document.getElementById("signature-submit-btn");
     const maxBytes = {{ max_upload_size_mb }} * 1024 * 1024;
     if (!fileInput || !canvas || !previewWrap) return;
@@ -84,8 +89,21 @@
       clientError.hidden = !msg;
     };
 
+    const setProcessingState = (busy, message) => {
+      if (submitBtn) {
+        submitBtn.disabled = busy;
+        submitBtn.setAttribute("aria-busy", String(busy));
+        submitBtn.classList.toggle("is-loading", busy);
+      }
+      if (statusText) {
+        statusText.textContent = message || "";
+        statusText.hidden = !message;
+      }
+    };
+
     fileInput.addEventListener("change", () => {
       showClientError("");
+      setProcessingState(false, "");
       const file = fileInput.files && fileInput.files[0];
       if (!file) {
         previewWrap.hidden = true;
@@ -102,17 +120,17 @@
         return;
       }
 
-      if (submitBtn) submitBtn.disabled = true;
+      setProcessingState(true, "Cleaning paper background and preparing transparent preview...");
       const reader = new FileReader();
       reader.onerror = () => {
-        if (submitBtn) submitBtn.disabled = false;
+        setProcessingState(false, "");
         previewWrap.hidden = true;
         showClientError("Could not read the selected image file. Please try another image.");
       };
       reader.onload = (ev) => {
         const img = new Image();
         img.onerror = () => {
-          if (submitBtn) submitBtn.disabled = false;
+          setProcessingState(false, "");
           previewWrap.hidden = true;
           showClientError("The selected file could not be decoded as a valid image.");
         };
@@ -178,10 +196,10 @@
                 dt.items.add(cleanFile);
                 fileInput.files = dt.files;
               }
-              if (submitBtn) submitBtn.disabled = false;
+              setProcessingState(false, "Preview ready. Click Save signature to apply.");
             }, "image/png");
-          } else if (submitBtn) {
-            submitBtn.disabled = false;
+          } else {
+            setProcessingState(false, "Preview ready. Click Save signature to apply.");
           }
         };
         img.src = ev.target.result;

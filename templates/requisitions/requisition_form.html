@@ -11,142 +11,218 @@
     <div>
       <p class="eyebrow">{% if is_edit %}Requisition #{{ requisition.pk }}{% else %}Fund requisition{% endif %}</p>
       <h1>{% if is_edit %}Edit requisition{% else %}New requisition{% endif %}</h1>
-      <p class="muted">Complete the activity details and itemized budget, then save as a draft or submit for approval.</p>
+      <p class="muted">Complete the core request and itemized budget below. Fields marked <span class="required-mark">*</span> are required; optional planning fields can be added as needed.</p>
     </div>
   </div>
-  <section class="activity-sheet" aria-label="Activity plan and fund requisition">
-    <form method="post" id="requisition-form" novalidate>
+
+  <aside id="draft-recovery-banner" class="draft-banner" aria-live="polite" hidden>
+    <div>
+      <strong>Unsaved draft found on this device</strong>
+      <p class="muted">Restore your last in-progress entries or dismiss to start fresh.</p>
+    </div>
+    <div class="draft-banner-actions">
+      <button id="draft-restore-btn" class="button secondary sm" type="button">Restore draft</button>
+      <button id="draft-discard-btn" class="button ghost sm" type="button">Dismiss</button>
+    </div>
+  </aside>
+
+  <section class="panel activity-sheet" aria-label="Activity plan and fund requisition">
+    <form
+      method="post"
+      id="requisition-form"
+      data-draft-key="{% if is_edit %}fd-req-edit-{{ requisition.pk }}{% else %}fd-req-new{% endif %}"
+      novalidate
+    >
       {% csrf_token %}
       {% for hidden in form.hidden_fields %}{{ hidden }}{% endfor %}
       {% if form.errors %}
         <div class="form-errors" role="alert">
-          {% if form.non_field_errors %}
+          <p><strong>Please review the highlighted items below before continuing.</strong></p>
+          {% if form.non_field_errors and not form.budget_errors %}
             {{ form.non_field_errors }}
-          {% else %}
-            <p>Please review and correct the highlighted fields below before continuing.</p>
+          {% elif form.budget_errors %}
+            <p>Check the itemized budget section below for details.</p>
           {% endif %}
         </div>
       {% endif %}
 
-      <div class="activity-table">
-        <div class="activity-row activity-choice-row">
-          <label for="{{ form.activity_type.id_for_label }}">Activity <span class="required-mark">*</span></label>
-          <div class="activity-value">
+      <fieldset class="form-section">
+        <legend class="section-legend">1. Core request</legend>
+        <p class="section-hint">Choose whether this request is a Program activity (multi-stage review) or an Administrative expense (routed directly to Finance).</p>
+        <div class="form-grid-2">
+          <div class="form-field">
+            <label for="{{ form.activity_type.id_for_label }}">Activity type <span class="required-mark">*</span></label>
             {{ form.activity_type }}
-            {{ form.activity_type.errors }}
+            {% if form.activity_type.errors %}<div class="field-errors" role="alert">{{ form.activity_type.errors }}</div>{% endif %}
+          </div>
+          <div class="form-field">
+            <label for="{{ form.title.id_for_label }}">Activity title <span class="required-mark">*</span></label>
+            {{ form.title }}
+            {% if form.title.errors %}<div class="field-errors" role="alert">{{ form.title.errors }}</div>{% endif %}
           </div>
         </div>
-        <div class="activity-row">
-          <label for="{{ form.title.id_for_label }}">Activity title <span class="required-mark">*</span></label>
-          <div class="activity-value">{{ form.title }}{{ form.title.errors }}</div>
+        <div class="form-field">
+          <label for="{{ form.description.id_for_label }}">Purpose and justification <span class="required-mark">*</span></label>
+          {{ form.description }}
+          {% if form.description.errors %}<div class="field-errors" role="alert">{{ form.description.errors }}</div>{% endif %}
         </div>
-        <div class="activity-row activity-description-row">
-          <label for="{{ form.description.id_for_label }}">Description <span class="required-mark">*</span></label>
-          <div class="activity-value">{{ form.description }}{{ form.description.errors }}</div>
-        </div>
+      </fieldset>
 
-        <div id="program-activity-fields" class="program-activity-fields"{% if form.is_bound and form.data.activity_type == 'ADMINISTRATIVE' or not form.is_bound and requisition and requisition.is_administrative %} hidden{% endif %}>
-          <div class="activity-row">
-            <label for="{{ form.activity_date.id_for_label }}">Date of the activity</label>
-            <div class="activity-value">{{ form.activity_date }}{{ form.activity_date.errors }}</div>
+      <div id="program-activity-fields" class="program-activity-fields"{% if form.is_bound and form.data.activity_type == 'ADMINISTRATIVE' or not form.is_bound and requisition and requisition.is_administrative %} hidden{% endif %}>
+        <fieldset class="form-section">
+          <legend class="section-legend">2. Program &amp; monitoring details</legend>
+          <p class="section-hint">Required indicator and key context used by your Supervisor and M&amp;E Officer.</p>
+          <div class="form-grid-2">
+            <div class="form-field">
+              <label for="{{ form.activity_date.id_for_label }}">Date of the activity</label>
+              {{ form.activity_date }}
+              {% if form.activity_date.errors %}<div class="field-errors" role="alert">{{ form.activity_date.errors }}</div>{% endif %}
+            </div>
+            <div class="form-field">
+              <label for="{{ form.team_lead.id_for_label }}">Team lead</label>
+              {{ form.team_lead }}
+              {% if form.team_lead.errors %}<div class="field-errors" role="alert">{{ form.team_lead.errors }}</div>{% endif %}
+            </div>
           </div>
-          <div class="activity-row">
-            <label for="{{ form.team_lead.id_for_label }}">Team lead</label>
-            <div class="activity-value">{{ form.team_lead }}{{ form.team_lead.errors }}</div>
+          <div class="form-grid-2">
+            <div class="form-field">
+              <label for="{{ form.program.id_for_label }}">Program</label>
+              {{ form.program }}
+              {% if form.program.errors %}<div class="field-errors" role="alert">{{ form.program.errors }}</div>{% endif %}
+            </div>
+            <div class="form-field">
+              <label for="{{ form.target_number.id_for_label }}">Target number</label>
+              {{ form.target_number }}
+              {% if form.target_number.errors %}<div class="field-errors" role="alert">{{ form.target_number.errors }}</div>{% endif %}
+            </div>
           </div>
-          <div class="activity-row activity-tall-row">
-            <label for="{{ form.impact.id_for_label }}">Impact</label>
-            <div class="activity-value">{{ form.impact }}{{ form.impact.errors }}</div>
+          <div class="form-field">
+            <label for="{{ form.indicator.id_for_label }}">Monitoring indicator <span class="required-mark">*</span></label>
+            {{ form.indicator }}
+            {% if form.indicator.errors %}<div class="field-errors" role="alert">{{ form.indicator.errors }}</div>{% endif %}
           </div>
-          <div class="activity-row">
-            <label for="{{ form.program.id_for_label }}">Program</label>
-            <div class="activity-value">{{ form.program }}{{ form.program.errors }}</div>
+          <div class="form-field">
+            <label for="{{ form.impact.id_for_label }}">Intended impact</label>
+            {{ form.impact }}
+            {% if form.impact.errors %}<div class="field-errors" role="alert">{{ form.impact.errors }}</div>{% endif %}
           </div>
-          <div class="activity-row activity-tall-row indicator-row">
-            <label for="{{ form.indicator.id_for_label }}">Indicator <span class="required-mark">*</span></label>
-            <div class="activity-value">{{ form.indicator }}{{ form.indicator.errors }}</div>
-          </div>
-          <div class="activity-row activity-tall-row">
-            <label for="{{ form.activity_overview.id_for_label }}">Overview of the activity</label>
-            <div class="activity-value">{{ form.activity_overview }}{{ form.activity_overview.errors }}</div>
-          </div>
-          <div class="activity-row activity-tall-row">
-            <label for="{{ form.expected_outcomes.id_for_label }}">Expected outcomes</label>
-            <div class="activity-value">{{ form.expected_outcomes }}{{ form.expected_outcomes.errors }}</div>
-          </div>
-          <div class="activity-row">
-            <label for="{{ form.expected_outputs.id_for_label }}">Expected outputs</label>
-            <div class="activity-value">{{ form.expected_outputs }}{{ form.expected_outputs.errors }}</div>
-          </div>
-          <div class="activity-row">
-            <label for="{{ form.target_number.id_for_label }}">Target number</label>
-            <div class="activity-value">{{ form.target_number }}{{ form.target_number.errors }}</div>
-          </div>
-          <div class="activity-row activity-tall-row">
-            <label for="{{ form.inputs.id_for_label }}">Inputs</label>
-            <div class="activity-value">{{ form.inputs }}{{ form.inputs.errors }}</div>
-          </div>
-          <div class="activity-row activity-tall-row">
-            <label for="{{ form.other_staff.id_for_label }}">Other staff involved in the activity</label>
-            <div class="activity-value">{{ form.other_staff }}{{ form.other_staff.errors }}</div>
-          </div>
-          <div class="activity-row activity-tall-row">
-            <label for="{{ form.risk_assessment.id_for_label }}">Risk assessment and mitigation plan</label>
-            <div class="activity-value">{{ form.risk_assessment }}{{ form.risk_assessment.errors }}</div>
-          </div>
-          <div class="activity-row activity-tall-row">
-            <label for="{{ form.reporting_strategy.id_for_label }}">Reporting strategy</label>
-            <div class="activity-value">{{ form.reporting_strategy }}{{ form.reporting_strategy.errors }}</div>
-          </div>
-        </div>
+        </fieldset>
 
-        <section class="budget-section" aria-labelledby="budget-title">
-          <div class="budget-section-heading">
-            <h2 id="budget-title">Budget</h2>
-            <span>All amounts in {{ requisition.currency|default:"UGX" }}</span>
+        <details
+          id="optional-plan-details"
+          class="optional-section"
+          {% if form.activity_overview.value or form.expected_outcomes.value or form.expected_outputs.value or form.inputs.value or form.other_staff.value or form.risk_assessment.value or form.reporting_strategy.value or form.activity_overview.errors or form.expected_outcomes.errors or form.expected_outputs.errors or form.inputs.errors or form.other_staff.errors or form.risk_assessment.errors or form.reporting_strategy.errors %}open{% endif %}
+        >
+          <summary class="optional-section-summary">
+            <span>3. Detailed activity plan, staffing &amp; risk <span class="muted">(optional)</span></span>
+            <span class="optional-section-cue">Toggle 7 optional fields</span>
+          </summary>
+          <div class="optional-section-body">
+            <div class="form-field">
+              <label for="{{ form.activity_overview.id_for_label }}">Overview of the activity</label>
+              {{ form.activity_overview }}
+              {% if form.activity_overview.errors %}<div class="field-errors" role="alert">{{ form.activity_overview.errors }}</div>{% endif %}
+            </div>
+            <div class="form-grid-2">
+              <div class="form-field">
+                <label for="{{ form.expected_outcomes.id_for_label }}">Expected outcomes</label>
+                {{ form.expected_outcomes }}
+                {% if form.expected_outcomes.errors %}<div class="field-errors" role="alert">{{ form.expected_outcomes.errors }}</div>{% endif %}
+              </div>
+              <div class="form-field">
+                <label for="{{ form.expected_outputs.id_for_label }}">Expected outputs</label>
+                {{ form.expected_outputs }}
+                {% if form.expected_outputs.errors %}<div class="field-errors" role="alert">{{ form.expected_outputs.errors }}</div>{% endif %}
+              </div>
+            </div>
+            <div class="form-grid-2">
+              <div class="form-field">
+                <label for="{{ form.inputs.id_for_label }}">Inputs and resources</label>
+                {{ form.inputs }}
+                {% if form.inputs.errors %}<div class="field-errors" role="alert">{{ form.inputs.errors }}</div>{% endif %}
+              </div>
+              <div class="form-field">
+                <label for="{{ form.other_staff.id_for_label }}">Other staff involved</label>
+                {{ form.other_staff }}
+                {% if form.other_staff.errors %}<div class="field-errors" role="alert">{{ form.other_staff.errors }}</div>{% endif %}
+              </div>
+            </div>
+            <div class="form-grid-2">
+              <div class="form-field">
+                <label for="{{ form.risk_assessment.id_for_label }}">Risk assessment and mitigation plan</label>
+                {{ form.risk_assessment }}
+                {% if form.risk_assessment.errors %}<div class="field-errors" role="alert">{{ form.risk_assessment.errors }}</div>{% endif %}
+              </div>
+              <div class="form-field">
+                <label for="{{ form.reporting_strategy.id_for_label }}">Reporting strategy</label>
+                {{ form.reporting_strategy }}
+                {% if form.reporting_strategy.errors %}<div class="field-errors" role="alert">{{ form.reporting_strategy.errors }}</div>{% endif %}
+              </div>
+            </div>
           </div>
-          <div class="budget-table-wrap">
-            <table class="budget-editor">
-              <thead>
-                <tr>
-                  <th scope="col">Item</th>
-                  <th scope="col">Qty</th>
-                  <th scope="col">Unit cost</th>
-                  <th scope="col">Total cost ({{ requisition.currency|default:"UGX" }})</th>
-                  <th scope="col"><span class="visually-hidden">Row controls</span></th>
-                </tr>
-              </thead>
-              <tbody id="budget-rows">
-                {% for row in budget_rows %}
-                  <tr class="budget-row">
-                    <td><input name="item_description[]" value="{{ row.description }}" placeholder="Line item description" aria-label="Budget item {{ forloop.counter }}"></td>
-                    <td><input name="quantity[]" type="number" min="0.01" step="0.01" value="{{ row.quantity }}" aria-label="Quantity for budget item {{ forloop.counter }}"></td>
-                    <td><input name="unit_cost[]" type="number" min="0" step="0.01" value="{{ row.unit_cost }}" placeholder="0.00" aria-label="Unit cost for budget item {{ forloop.counter }}"></td>
-                    <td><input name="total_cost[]" type="text" value="{{ row.total_cost }}" aria-label="Total cost for budget item {{ forloop.counter }}" readonly></td>
-                    <td><button class="remove-budget-row" type="button" aria-label="Remove budget item {{ forloop.counter }}" title="Remove item">&times;</button></td>
-                  </tr>
-                {% endfor %}
-              </tbody>
-              <tfoot>
-                <tr>
-                  <th colspan="3" scope="row">Total budget</th>
-                  <td id="budget-total" colspan="2">{{ requisition.currency|default:"UGX" }} {{ requisition.amount|default:"0.00" }}</td>
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-          <div class="budget-controls">
-            <button class="button secondary sm" type="button" id="add-budget-row">Add item</button>
-          </div>
-        </section>
+        </details>
       </div>
+
+      <section class="budget-section" aria-labelledby="budget-title">
+        <div class="budget-section-heading">
+          <div>
+            <h2 id="budget-title">Itemized budget <span class="required-mark">*</span></h2>
+            <p class="help-text">All amounts in {{ requisition.currency|default:"UGX" }}. Commas are accepted (e.g. 50,000).</p>
+          </div>
+          <span id="draft-save-status" class="draft-save-status" aria-live="polite"></span>
+        </div>
+
+        {% if form.budget_errors %}
+          <div id="budget-errors" class="form-errors" role="alert">
+            <ul>
+              {% for err in form.budget_errors %}
+                <li>{{ err }}</li>
+              {% endfor %}
+            </ul>
+          </div>
+        {% endif %}
+
+        <div class="budget-table-wrap">
+          <table class="budget-editor">
+            <thead>
+              <tr>
+                <th scope="col">Item</th>
+                <th scope="col">Qty</th>
+                <th scope="col">Unit cost</th>
+                <th scope="col">Total cost ({{ requisition.currency|default:"UGX" }})</th>
+                <th scope="col"><span class="visually-hidden">Row controls</span></th>
+              </tr>
+            </thead>
+            <tbody id="budget-rows">
+              {% for row in budget_rows %}
+                <tr class="budget-row">
+                  <td><input name="item_description[]" value="{{ row.description }}" placeholder="Line item description" aria-label="Budget item {{ forloop.counter }}"></td>
+                  <td><input name="quantity[]" type="text" inputmode="decimal" value="{{ row.quantity }}" placeholder="1" aria-label="Quantity for budget item {{ forloop.counter }}"></td>
+                  <td><input name="unit_cost[]" type="text" inputmode="decimal" value="{{ row.unit_cost }}" placeholder="0.00" aria-label="Unit cost for budget item {{ forloop.counter }}"></td>
+                  <td><input name="total_cost[]" type="text" value="{{ row.total_cost }}" aria-label="Total cost for budget item {{ forloop.counter }}" readonly tabindex="-1"></td>
+                  <td><button class="remove-budget-row" type="button" aria-label="Remove budget item {{ forloop.counter }}" title="Remove item">&times;</button></td>
+                </tr>
+              {% endfor %}
+            </tbody>
+            <tfoot>
+              <tr>
+                <th colspan="3" scope="row">Total budget</th>
+                <td id="budget-total" colspan="2">{{ requisition.currency|default:"UGX" }} {{ requisition.amount|default:"0.00" }}</td>
+              </tr>
+            </tfoot>
+          </table>
+        </div>
+        <div class="budget-controls">
+          <button class="button secondary sm" type="button" id="add-budget-row">+ Add budget item</button>
+        </div>
+      </section>
 
       <template id="budget-row-template">
         <tr class="budget-row">
           <td><input name="item_description[]" placeholder="Line item description" aria-label="Budget item"></td>
-          <td><input name="quantity[]" type="number" min="0.01" step="0.01" value="1" aria-label="Quantity"></td>
-          <td><input name="unit_cost[]" type="number" min="0" step="0.01" placeholder="0.00" aria-label="Unit cost"></td>
-          <td><input name="total_cost[]" type="text" aria-label="Total cost" readonly></td>
+          <td><input name="quantity[]" type="text" inputmode="decimal" value="1" placeholder="1" aria-label="Quantity"></td>
+          <td><input name="unit_cost[]" type="text" inputmode="decimal" placeholder="0.00" aria-label="Unit cost"></td>
+          <td><input name="total_cost[]" type="text" aria-label="Total cost" readonly tabindex="-1"></td>
           <td><button class="remove-budget-row" type="button" aria-label="Remove budget item" title="Remove item">&times;</button></td>
         </tr>
       </template>
@@ -161,6 +237,7 @@
 </div>
 <script>
   (() => {
+    const form = document.getElementById("requisition-form");
     const activitySelect = document.getElementById("id_activity_type");
     const programFields = document.getElementById("program-activity-fields");
     const indicatorField = document.getElementById("id_indicator");
@@ -169,11 +246,19 @@
     const totalDisplay = document.getElementById("budget-total");
     const amountField = document.getElementById("id_amount");
     const addButton = document.getElementById("add-budget-row");
+    const draftBanner = document.getElementById("draft-recovery-banner");
+    const draftRestoreBtn = document.getElementById("draft-restore-btn");
+    const draftDiscardBtn = document.getElementById("draft-discard-btn");
+    const draftStatus = document.getElementById("draft-save-status");
     const currency = "{{ requisition.currency|default:'UGX'|escapejs }}";
 
-    if (!activitySelect || !programFields || !rows || !rowTemplate || !totalDisplay || !amountField) {
+    if (!form || !activitySelect || !programFields || !rows || !rowTemplate || !totalDisplay || !amountField) {
       return;
     }
+
+    const draftKey = form.dataset.draftKey || "fd-req-draft";
+    let isDirty = false;
+    let saveTimer = null;
 
     const setActivityFields = () => {
       const isAdministrative = activitySelect.value === "ADMINISTRATIVE";
@@ -204,7 +289,12 @@
     };
 
     const parseAmount = (raw) => {
-      const n = Number(raw);
+      const cleaned = String(raw || "")
+        .trim()
+        .replace(/^(?:[A-Za-z]{2,5}|[$€£¥])\s*/, "")
+        .replace(/[,\s]/g, "");
+      if (!cleaned) return 0;
+      const n = Number(cleaned);
       return Number.isFinite(n) && n >= 0 ? n : 0;
     };
 
@@ -217,19 +307,152 @@
         const quantity = parseAmount(qtyEl ? qtyEl.value : 0);
         const unitCost = parseAmount(unitEl ? unitEl.value : 0);
         const lineTotal = Math.round((quantity * unitCost + Number.EPSILON) * 100) / 100;
-        if (lineEl) lineEl.value = lineTotal.toFixed(2);
+        if (lineEl) {
+          lineEl.value = lineTotal.toLocaleString("en-UG", {
+            minimumFractionDigits: 2,
+            maximumFractionDigits: 2,
+          });
+        }
         total += lineTotal;
       });
       amountField.value = total.toFixed(2);
       totalDisplay.textContent = `${currency} ${total.toLocaleString("en-UG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
     };
 
-    activitySelect.addEventListener("change", setActivityFields);
+    const serializeDraft = () => {
+      const fields = {};
+      form.querySelectorAll("input[name], select[name], textarea[name]").forEach((el) => {
+        if (
+          el.type === "hidden" ||
+          el.name === "csrfmiddlewaretoken" ||
+          el.name.endsWith("[]")
+        ) {
+          return;
+        }
+        fields[el.name] = el.value;
+      });
+      const budget = [];
+      rows.querySelectorAll(".budget-row").forEach((row) => {
+        budget.push({
+          description: row.querySelector('[name="item_description[]"]')?.value || "",
+          quantity: row.querySelector('[name="quantity[]"]')?.value || "1",
+          unit_cost: row.querySelector('[name="unit_cost[]"]')?.value || "",
+        });
+      });
+      return { fields, budget, savedAt: Date.now() };
+    };
+
+    const persistDraft = () => {
+      try {
+        window.localStorage.setItem(draftKey, JSON.stringify(serializeDraft()));
+        if (draftStatus) draftStatus.textContent = "Draft saved locally";
+      } catch (_) {
+        // Ignore storage quota or private-mode errors.
+      }
+    };
+
+    const scheduleDraftSave = () => {
+      isDirty = true;
+      if (saveTimer) window.clearTimeout(saveTimer);
+      saveTimer = window.setTimeout(persistDraft, 450);
+    };
+
+    const clearStoredDraft = () => {
+      isDirty = false;
+      try {
+        window.localStorage.removeItem(draftKey);
+      } catch (_) {
+        // Ignore storage errors.
+      }
+    };
+
+    const applyDraft = (payload) => {
+      if (!payload || typeof payload !== "object") return;
+      if (payload.fields) {
+        Object.entries(payload.fields).forEach(([name, value]) => {
+          const el = form.querySelector(`[name="${CSS.escape(name)}"]`);
+          if (el && el.type !== "hidden") {
+            el.value = value;
+          }
+        });
+      }
+      if (Array.isArray(payload.budget) && payload.budget.length > 0) {
+        rows.innerHTML = "";
+        payload.budget.forEach((item) => {
+          rows.append(rowTemplate.content.cloneNode(true));
+          const added = rows.querySelector(".budget-row:last-child");
+          if (!added) return;
+          const desc = added.querySelector('[name="item_description[]"]');
+          const qty = added.querySelector('[name="quantity[]"]');
+          const unit = added.querySelector('[name="unit_cost[]"]');
+          if (desc) desc.value = item.description || "";
+          if (qty) qty.value = item.quantity || "1";
+          if (unit) unit.value = item.unit_cost || "";
+        });
+        reindexRowLabels();
+      }
+      setActivityFields();
+      recalculateBudget();
+      isDirty = true;
+    };
+
+    // Offer local draft recovery if a non-empty unsaved draft exists and the form has no server errors.
+    if (!form.querySelector(".form-errors")) {
+      try {
+        const raw = window.localStorage.getItem(draftKey);
+        if (raw && draftBanner) {
+          const parsed = JSON.parse(raw);
+          const hasContent =
+            parsed &&
+            parsed.fields &&
+            (String(parsed.fields.title || "").trim() ||
+              String(parsed.fields.description || "").trim() ||
+              (Array.isArray(parsed.budget) &&
+                parsed.budget.some((b) => String(b.description || "").trim())));
+          if (hasContent) {
+            draftBanner.hidden = false;
+            if (draftRestoreBtn) {
+              draftRestoreBtn.addEventListener("click", () => {
+                applyDraft(parsed);
+                draftBanner.hidden = true;
+                if (draftStatus) draftStatus.textContent = "Draft restored";
+              });
+            }
+            if (draftDiscardBtn) {
+              draftDiscardBtn.addEventListener("click", () => {
+                clearStoredDraft();
+                draftBanner.hidden = true;
+              });
+            }
+          }
+        }
+      } catch (_) {
+        // Ignore invalid draft JSON.
+      }
+    }
+
+    activitySelect.addEventListener("change", () => {
+      setActivityFields();
+      scheduleDraftSave();
+    });
+    form.addEventListener("input", scheduleDraftSave);
+    form.addEventListener("submit", () => {
+      clearStoredDraft();
+    });
+
+    window.addEventListener("beforeunload", (event) => {
+      if (isDirty) {
+        event.preventDefault();
+        event.returnValue = "";
+      }
+    });
+
     if (addButton) {
       addButton.addEventListener("click", () => {
         rows.append(rowTemplate.content.cloneNode(true));
         reindexRowLabels();
         recalculateBudget();
+        scheduleDraftSave();
         const addedDesc = rows.querySelector(".budget-row:last-child [name='item_description[]']");
         if (addedDesc) addedDesc.focus();
       });
@@ -242,7 +465,6 @@
       const targetRow = removeButton.closest(".budget-row");
       if (!targetRow) return;
       if (allRows.length <= 1) {
-        // Keep at least one editable row rather than leaving the table empty.
         targetRow.querySelectorAll("input").forEach((input) => {
           input.value = input.name === "quantity[]" ? "1" : "";
         });
@@ -251,6 +473,7 @@
         reindexRowLabels();
       }
       recalculateBudget();
+      scheduleDraftSave();
     });
 
     setActivityFields();

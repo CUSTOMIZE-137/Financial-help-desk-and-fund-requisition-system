@@ -23,9 +23,16 @@
       <div class="form-field">
         <label for="{{ form.actual_amount_spent.id_for_label }}">{{ form.actual_amount_spent.label }} ({{ requisition.currency }}) <span class="required-mark">*</span></label>
         {{ form.actual_amount_spent }}
+        <p class="help-text">Commas are accepted (e.g. 450,000).</p>
         {% if form.actual_amount_spent.errors %}
           <div class="field-errors" role="alert">{{ form.actual_amount_spent.errors }}</div>
         {% endif %}
+      </div>
+
+      <div id="accountability-balance" class="balance-summary" data-approved-amount="{{ requisition.amount }}" data-currency="{{ requisition.currency }}" aria-live="polite">
+        <div><span>Approved budget</span><strong id="balance-approved">{{ requisition.currency }} {{ requisition.amount|floatformat:2 }}</strong></div>
+        <div><span>Reported spend</span><strong id="balance-spent">{{ requisition.currency }} 0.00</strong></div>
+        <div><span>Unspent balance</span><strong id="balance-unspent">{{ requisition.currency }} {{ requisition.amount|floatformat:2 }}</strong></div>
       </div>
 
       <div class="form-field">
@@ -79,4 +86,31 @@
     </form>
   </section>
 </div>
+<script>
+  (() => {
+    const spentInput = document.getElementById("{{ form.actual_amount_spent.id_for_label }}");
+    const box = document.getElementById("accountability-balance");
+    const spentEl = document.getElementById("balance-spent");
+    const unspentEl = document.getElementById("balance-unspent");
+    if (!spentInput || !box || !spentEl || !unspentEl) return;
+
+    const approved = Number(box.dataset.approvedAmount) || 0;
+    const currency = box.dataset.currency || "UGX";
+    const fmt = (val) => `${currency} ${val.toLocaleString("en-UG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+    const updateBalance = () => {
+      const cleaned = String(spentInput.value || "").replace(/^(?:[A-Za-z]{2,5}|[$€£¥])\s*/, "").replace(/[,\s]/g, "");
+      const spent = Number(cleaned);
+      const validSpent = Number.isFinite(spent) && spent >= 0 ? spent : 0;
+      const unspent = approved - validSpent;
+      spentEl.textContent = fmt(validSpent);
+      unspentEl.textContent = fmt(unspent);
+      unspentEl.classList.toggle("status-text-danger", unspent < 0);
+      unspentEl.classList.toggle("status-text-success", unspent >= 0);
+    };
+
+    spentInput.addEventListener("input", updateBalance);
+    updateBalance();
+  })();
+</script>
 {% endblock %}

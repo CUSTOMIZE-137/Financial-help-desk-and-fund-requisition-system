@@ -42,8 +42,8 @@
       <div class="report-field" data-period-field="month"{% if period != "month" %} hidden{% endif %}>
         <label for="month">Month</label>
         <select id="month" name="month">
-          {% for value in month_choices %}
-            <option value="{{ value }}" {% if value == selected_month %}selected{% endif %}>{{ value }}</option>
+          {% for value, label in month_choices %}
+            <option value="{{ value }}" {% if value == selected_month %}selected{% endif %}>{{ label }}</option>
           {% endfor %}
         </select>
       </div>

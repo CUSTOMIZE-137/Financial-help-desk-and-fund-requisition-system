@@ -1,6 +1,7 @@
 """HTML forms for creating requests and submitting accountability evidence."""
 
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
+import re
 
 from django import forms
 from django.contrib.auth.forms import PasswordChangeForm
@@ -12,6 +13,30 @@ from requisitions.models import (
     User,
     validate_uploaded_evidence_file,
 )
+
+
+_CURRENCY_PREFIX_RE = re.compile(r"^(?:[A-Za-z]{2,5}|[$€£¥])\s*")
+
+
+def normalize_numeric_string(raw) -> str:
+    """Normalize user-entered numbers by stripping currency prefixes, spaces, and commas."""
+    if raw is None:
+        return ""
+    cleaned = str(raw).strip()
+    if not cleaned:
+        return ""
+    cleaned = _CURRENCY_PREFIX_RE.sub("", cleaned)
+    cleaned = cleaned.replace(",", "").replace(" ", "")
+    return cleaned
+
+
+class FlexibleDecimalField(forms.DecimalField):
+    """DecimalField that tolerates thousand-separator commas and currency prefixes (Postel's Law)."""
+
+    def to_python(self, value):
+        if isinstance(value, str):
+            value = normalize_numeric_string(value)
+        return super().to_python(value)
 
 
 PROGRAM_ACTIVITY_FIELDS = (
@@ -78,10 +103,10 @@ class RequisitionForm(forms.ModelForm):
         widgets = {
             "activity_type": forms.Select(attrs={"id": "id_activity_type"}),
             "amount": forms.HiddenInput(),
-            "title": forms.TextInput(attrs={"placeholder": "e.g. NAKAWA OUTREACH"}),
+            "title": forms.TextInput(attrs={"placeholder": "e.g. NAKAWA OUTREACH", "autocomplete": "off"}),
             "description": forms.Textarea(attrs={"rows": 4, "placeholder": "Enter purpose and detailed justification"}),
             "activity_date": forms.DateInput(attrs={"type": "date"}),
-            "team_lead": forms.TextInput(attrs={"placeholder": "Full name of team lead"}),
+            "team_lead": forms.TextInput(attrs={"placeholder": "Full name of team lead", "autocomplete": "name"}),
             "program": forms.TextInput(attrs={"placeholder": "e.g. Child Care, Community Outreach, Therapy"}),
             "target_number": forms.TextInput(attrs={"placeholder": "e.g. 50 children"}),
             "impact": forms.Textarea(attrs={"rows": 3, "placeholder": "Describe the intended community or organizational impact"}),
@@ -98,15 +123,22 @@ class RequisitionForm(forms.ModelForm):
     def __init__(self, *args, **kwargs):
         """Configure required fields and the hidden, calculated request total."""
         super().__init__(*args, **kwargs)
+        self.budget_errors = []
         self.fields["title"].required = True
         self.fields["description"].required = True
         self.fields["amount"].required = False
         for field_name in PROGRAM_ACTIVITY_FIELDS:
             self.fields[field_name].required = False
 
+    def _add_budget_error(self, message: str):
+        if message not in self.budget_errors:
+            self.budget_errors.append(message)
+            self.add_error(None, message)
+
     def clean(self):
         """Validate the selected activity and compute its budget from submitted rows."""
         cleaned_data = super().clean()
+        self.budget_errors = []
         activity_type = cleaned_data.get("activity_type")
         descriptions = self.data.getlist("item_description[]") if self.is_bound else []
         quantities = self.data.getlist("quantity[]") if self.is_bound else []
@@ -116,13 +148,16 @@ class RequisitionForm(forms.ModelForm):
         item_count = 0
 
         for index in range(row_count):
+            row_num = index + 1
             description = descriptions[index].strip() if index < len(descriptions) else ""
-            quantity = quantities[index].strip() if index < len(quantities) else ""
-            unit_cost = unit_costs[index].strip() if index < len(unit_costs) else ""
+            quantity = normalize_numeric_string(quantities[index]) if index < len(quantities) else ""
+            unit_cost = normalize_numeric_string(unit_costs[index]) if index < len(unit_costs) else ""
             if not description and not quantity and not unit_cost:
                 continue
             if not description:
-                self.add_error(None, "Enter an item for every budget row with a quantity or cost.")
+                self._add_budget_error(
+                    f"Budget row {row_num}: Enter an item description for every row with a quantity or cost."
+                )
                 continue
             try:
                 quantity_value = Decimal(quantity)
@@ -136,7 +171,9 @@ class RequisitionForm(forms.ModelForm):
                 if len(unit_cost_value.as_tuple().digits) > 14 or unit_cost_value.as_tuple().exponent < -2:
                     raise InvalidOperation
             except (InvalidOperation, ValueError):
-                self.add_error(None, "Enter a valid positive quantity and non-negative unit cost for each budget item.")
+                self._add_budget_error(
+                    f"Budget row {row_num}: Enter a valid positive quantity and non-negative unit cost (e.g. 2 and 50,000)."
+                )
                 continue
 
             total += (quantity_value * unit_cost_value).quantize(
@@ -144,13 +181,13 @@ class RequisitionForm(forms.ModelForm):
             )
             item_count += 1
 
-        if not item_count:
-            self.add_error(None, "Add at least one item to the budget.")
-        elif total <= 0:
-            self.add_error(None, "The total budget must be greater than zero.")
-        elif len(total.as_tuple().digits) > 14:
-            self.add_error(None, "The total budget is too large.")
-        else:
+        if not item_count and not self.budget_errors:
+            self._add_budget_error("Add at least one item to the budget.")
+        elif item_count and total <= 0:
+            self._add_budget_error("The total budget must be greater than zero.")
+        elif item_count and len(total.as_tuple().digits) > 14:
+            self._add_budget_error("The total budget is too large.")
+        elif item_count:
             cleaned_data["amount"] = total
 
         if activity_type == Requisition.ACTIVITY_NON_ADMINISTRATIVE:
@@ -165,6 +202,20 @@ class RequisitionForm(forms.ModelForm):
 
 class AccountabilityForm(forms.ModelForm):
     """Collect liquidation details and bound uploaded file sizes."""
+
+    actual_amount_spent = FlexibleDecimalField(
+        min_value=Decimal("0.00"),
+        max_digits=14,
+        decimal_places=2,
+        label="Actual amount spent",
+        widget=forms.TextInput(
+            attrs={
+                "inputmode": "decimal",
+                "placeholder": "e.g. 450,000 or 450000.00",
+                "autocomplete": "off",
+            }
+        ),
+    )
 
     class Meta:
         """Expose spend, report, and supporting evidence fields."""
@@ -187,9 +238,6 @@ class AccountabilityForm(forms.ModelForm):
             "invoice_file": "Invoice file",
         }
         widgets = {
-            "actual_amount_spent": forms.NumberInput(
-                attrs={"min": "0", "step": "0.01", "placeholder": "0.00"}
-            ),
             "activity_report": forms.Textarea(
                 attrs={
                     "rows": 5,
@@ -254,24 +302,24 @@ class UserEnrollmentForm(forms.Form):
     username = forms.CharField(
         max_length=150,
         label="Username",
-        widget=forms.TextInput(attrs={"placeholder": "e.g. jdoe"}),
+        widget=forms.TextInput(attrs={"placeholder": "e.g. jdoe", "autocomplete": "username"}),
     )
     email = forms.EmailField(
         required=True,
         label="Email address",
-        widget=forms.EmailInput(attrs={"placeholder": "e.g. jdoe@organization.org"}),
+        widget=forms.EmailInput(attrs={"placeholder": "e.g. jdoe@organization.org", "autocomplete": "email"}),
     )
     first_name = forms.CharField(
         max_length=150,
         required=False,
         label="First name",
-        widget=forms.TextInput(attrs={"placeholder": "e.g. Jane"}),
+        widget=forms.TextInput(attrs={"placeholder": "e.g. Jane", "autocomplete": "given-name"}),
     )
     last_name = forms.CharField(
         max_length=150,
         required=False,
         label="Last name",
-        widget=forms.TextInput(attrs={"placeholder": "e.g. Doe"}),
+        widget=forms.TextInput(attrs={"placeholder": "e.g. Doe", "autocomplete": "family-name"}),
     )
     role = forms.ChoiceField(
         choices=User.ROLE_CHOICES,
@@ -282,7 +330,7 @@ class UserEnrollmentForm(forms.Form):
         max_length=120,
         required=False,
         label="Department",
-        widget=forms.TextInput(attrs={"placeholder": "e.g. Programs, Finance, Operations"}),
+        widget=forms.TextInput(attrs={"placeholder": "e.g. Programs, Finance, Operations", "autocomplete": "organization-title"}),
     )
     send_invitation = forms.BooleanField(
         required=False,
