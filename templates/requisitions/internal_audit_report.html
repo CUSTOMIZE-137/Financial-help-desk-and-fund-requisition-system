@@ -1,18 +1,25 @@
 {% extends "requisitions/base.html" %}
-{% block title %}Internal Audit Report · FinanceDesk{% endblock %}
+{% block title %}Internal audit report ({{ period_label }}) · FinanceDesk{% endblock %}
+{% block meta_description %}Generate monthly, quarterly, or annual Internal Audit requisition reports and export CSV summaries for {{ period_label }}.{% endblock %}
+{% block og_title %}Internal audit report · FinanceDesk{% endblock %}
+{% block twitter_title %}Internal audit report · FinanceDesk{% endblock %}
 {% block content %}
 <div class="page-heading">
   <div>
-    <p class="eyebrow">INTERNAL AUDIT</p>
+    <p class="eyebrow">Internal audit</p>
     <h1>Requisition report</h1>
     <p class="muted">Report period: {{ period_label }}</p>
   </div>
   <a class="button secondary" href="?period={{ period }}&year={{ selected_year }}{% if period == 'month' %}&month={{ selected_month }}{% elif period == 'quarter' %}&quarter={{ selected_quarter }}{% endif %}&format=csv">Download CSV</a>
 </div>
-<section class="panel">
+
+<section class="panel" aria-labelledby="report-filters-title">
   <form method="get" class="report-filters">
     <div class="report-filters-heading">
-      <p class="eyebrow">REPORT PERIOD</p>
+      <div>
+        <p class="eyebrow">Report period</p>
+        <h2 id="report-filters-title" class="visually-hidden">Filter report period</h2>
+      </div>
       <p class="muted">Choose the timeframe for this audit report.</p>
     </div>
     <div class="report-filter-fields">
@@ -26,38 +33,79 @@
       </div>
       <div class="report-field">
         <label for="year">Year</label>
-        <select id="year" name="year">{% for value in year_choices %}<option value="{{ value }}" {% if value == selected_year %}selected{% endif %}>{{ value }}</option>{% endfor %}</select>
+        <select id="year" name="year">
+          {% for value in year_choices %}
+            <option value="{{ value }}" {% if value == selected_year %}selected{% endif %}>{{ value }}</option>
+          {% endfor %}
+        </select>
       </div>
-      <div class="report-field">
+      <div class="report-field" data-period-field="month"{% if period != "month" %} hidden{% endif %}>
         <label for="month">Month</label>
-        <select id="month" name="month">{% for value in month_choices %}<option value="{{ value }}" {% if value == selected_month %}selected{% endif %}>{{ value }}</option>{% endfor %}</select>
+        <select id="month" name="month">
+          {% for value, label in month_choices %}
+            <option value="{{ value }}" {% if value == selected_month %}selected{% endif %}>{{ label }}</option>
+          {% endfor %}
+        </select>
       </div>
-      <div class="report-field">
+      <div class="report-field" data-period-field="quarter"{% if period != "quarter" %} hidden{% endif %}>
         <label for="quarter">Quarter</label>
-        <select id="quarter" name="quarter">{% for value in quarter_choices %}<option value="{{ value }}" {% if value == selected_quarter %}selected{% endif %}>Q{{ value }}</option>{% endfor %}</select>
+        <select id="quarter" name="quarter">
+          {% for value in quarter_choices %}
+            <option value="{{ value }}" {% if value == selected_quarter %}selected{% endif %}>Q{{ value }}</option>
+          {% endfor %}
+        </select>
       </div>
-      <button class="button primary report-submit" type="submit">Generate report</button>
+      <button class="button primary report-submit" type="submit" data-loading-text="Generating...">Generate report</button>
     </div>
   </form>
 </section>
-<section class="stat-grid">
+
+<section class="stat-grid" aria-label="Report totals">
   <article class="stat-card"><span>Requests</span><strong>{{ rows|length }}</strong></article>
-  {% for currency, total in totals.items %}<article class="stat-card"><span>Total approved ({{ currency }})</span><strong>{{ total|floatformat:2 }}</strong></article>{% endfor %}
+  {% for currency, total in totals.items %}
+    <article class="stat-card"><span>Total approved ({{ currency }})</span><strong>{{ total|floatformat:2 }}</strong></article>
+  {% endfor %}
 </section>
-<section class="panel">
+
+<section class="panel" aria-labelledby="report-results-heading">
+  <h2 id="report-results-heading" class="visually-hidden">Requisition breakdown for {{ period_label }}</h2>
   {% if rows %}
-    <div class="table-wrap"><table>
-      <thead><tr><th>Request</th><th>Requestor</th><th>Amount</th><th>Actual spent</th><th>Unspent</th><th>Status</th><th>Requested</th></tr></thead>
-      <tbody>{% for row in rows %}<tr>
-        <td><a class="table-link" href="{% url 'requisition-detail' row.requisition.pk %}">{{ row.requisition.title }}</a></td>
-        <td>{{ row.requisition.requestor.get_full_name|default:row.requisition.requestor.username }}</td>
-        <td>{{ row.requisition.currency }} {{ row.requisition.amount|floatformat:2 }}</td>
-        <td>{{ row.requisition.currency }} {{ row.spent|floatformat:2 }}</td>
-        <td>{{ row.requisition.currency }} {{ row.unspent|floatformat:2 }}</td>
-        <td><span class="badge">{{ row.requisition.get_status_display }}</span></td>
-        <td>{{ row.requisition.requested_at|date:"M j, Y" }}</td>
-      </tr>{% endfor %}</tbody>
-    </table></div>
-  {% else %}<div class="empty-state"><h3>No requests in this period</h3><p>Choose another reporting period and generate the report again.</p></div>{% endif %}
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th scope="col">Request</th>
+            <th scope="col">Requester</th>
+            <th scope="col">Amount</th>
+            <th scope="col">Actual spent</th>
+            <th scope="col">Unspent</th>
+            <th scope="col">Status</th>
+            <th scope="col">Requested</th>
+          </tr>
+        </thead>
+        <tbody>
+          {% for row in rows %}
+            <tr>
+              <td class="cell-title"><a class="table-link" href="{% url 'requisition-detail' row.requisition.pk %}">{{ row.requisition.title }}</a></td>
+              <td>{{ row.requisition.requestor.get_full_name|default:row.requisition.requestor.username }}</td>
+              <td class="cell-numeric">{{ row.requisition.currency }} {{ row.requisition.amount|floatformat:2 }}</td>
+              <td class="cell-numeric">{{ row.requisition.currency }} {{ row.spent|floatformat:2 }}</td>
+              <td class="cell-numeric">{{ row.requisition.currency }} {{ row.unspent|floatformat:2 }}</td>
+              <td><span class="badge status-{{ row.requisition.status|lower }}">{{ row.requisition.get_status_display }}</span></td>
+              <td class="cell-nowrap">{{ row.requisition.requested_at|date:"M j, Y" }}</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  {% else %}
+    <div class="empty-state">
+      <h2>No requests in this period</h2>
+      <p>Choose another reporting period above and generate the report again.</p>
+      <div class="empty-state-actions">
+        <a class="button secondary" href="{% url 'internal-audit-report' %}">Reset to current month</a>
+      </div>
+    </div>
+  {% endif %}
 </section>
 {% endblock %}

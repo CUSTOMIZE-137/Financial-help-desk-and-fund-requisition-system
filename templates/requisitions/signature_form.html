@@ -1,61 +1,140 @@
 {% extends "requisitions/base.html" %}
-{% block title %}My E-Signature · FinanceDesk{% endblock %}
+{% block title %}My e-signature · FinanceDesk{% endblock %}
+{% block meta_description %}Upload, preview, or remove your saved e-signature image for automatic stamping on approved FinanceDesk PDF requisition forms.{% endblock %}
+{% block og_title %}My e-signature · FinanceDesk{% endblock %}
+{% block twitter_title %}My e-signature · FinanceDesk{% endblock %}
 {% block content %}
-<div class="page-heading">
-  <div>
-    <p class="eyebrow">ACCOUNT SETTINGS</p>
-    <h1>Saved E-Signature</h1>
-    <p class="muted">Upload your signature image once. Whenever you submit or approve a requisition, your signature is automatically stamped onto the downloadable PDF requisition form.</p>
+<div class="narrow">
+  <div class="page-heading">
+    <div>
+      <p class="eyebrow">Account settings</p>
+      <h1>Saved e-signature</h1>
+      <p class="muted">Upload your signature image once. Whenever you submit or approve a requisition, your signature is automatically stamped onto the downloadable PDF requisition form.</p>
+    </div>
   </div>
-</div>
-<section class="panel">
-  {% if request.user.signature_image %}
-    <div style="margin-bottom: 1.25rem;">
-      <p class="muted" style="margin-bottom: 0.5rem;">Current saved signature:</p>
-      <div style="display: inline-block; padding: 0.75rem 1.25rem; border: 1px solid #d8dee4; border-radius: 8px; background: #fff;">
-        <img src="{% url 'protected-file' 'signature' request.user.pk %}" alt="Saved signature" style="max-height: 64px; max-width: 240px; display: block;">
+
+  <section class="panel" aria-label="E-signature management">
+    {% if request.user.signature_image %}
+      <div class="signature-section">
+        <p class="muted">Current saved signature:</p>
+        <div class="signature-current-row">
+          <div class="signature-preview-frame">
+            <img
+              class="signature-preview-img"
+              src="{% url 'protected-file' 'signature' request.user.pk %}"
+              alt="Saved e-signature for {{ request.user.get_full_name|default:request.user.username }}"
+            >
+          </div>
+          <form method="post">
+            {% csrf_token %}
+            <input type="hidden" name="signature_action" value="remove">
+            <button
+              class="button danger-outline sm"
+              type="submit"
+              data-confirm="Remove your saved e-signature? Future PDFs will not include your signature until you upload a new one."
+              data-confirm-title="Remove saved e-signature?"
+              data-confirm-label="Remove signature"
+              data-confirm-danger="true"
+              data-loading-text="Removing..."
+            >Remove saved signature</button>
+          </form>
+        </div>
       </div>
-    </div>
-  {% endif %}
-  <form id="signature-upload-form" method="post" enctype="multipart/form-data">
-    {% csrf_token %}
-    {% if form.non_field_errors %}
-      <div class="form-errors">{{ form.non_field_errors }}</div>
     {% endif %}
-    <div class="form-group">
-      <label for="{{ form.signature_image.id_for_label }}">{{ form.signature_image.label }}</label>
-      {{ form.signature_image }}
-      <p class="muted" style="margin-top: 0.35rem; font-size: 0.875rem;">Supported formats: PNG or JPEG, up to 15 MB. Paper backgrounds and extra margins are automatically cleaned for crisp PDF stamping.</p>
-      {% if form.signature_image.errors %}
-        <div class="field-error">{{ form.signature_image.errors }}</div>
+
+    <form id="signature-upload-form" method="post" enctype="multipart/form-data">
+      {% csrf_token %}
+      {% if form.non_field_errors %}
+        <div class="form-errors" role="alert">{{ form.non_field_errors }}</div>
       {% endif %}
-    </div>
-    <div id="cleaned-preview-wrap" style="display: none; margin-top: 1rem;">
-      <p class="muted" style="margin-bottom: 0.4rem; font-size: 0.875rem;">Enhanced transparent signature preview:</p>
-      <div style="display: inline-block; padding: 0.75rem 1.25rem; border: 1px dashed #94a3b8; border-radius: 8px; background: #fff;">
-        <canvas id="signature-clean-canvas" style="max-height: 64px; max-width: 260px; display: block;"></canvas>
+      <div class="form-field">
+        <label for="{{ form.signature_image.id_for_label }}">{{ form.signature_image.label }} <span class="required-mark">*</span></label>
+        {{ form.signature_image }}
+        <p class="help-text">Supported formats: PNG or JPEG, up to {{ max_upload_size_mb }} MB. Paper backgrounds and extra margins are automatically cleaned for crisp PDF stamping.</p>
+        {% if form.signature_image.errors %}
+          <div class="field-errors" role="alert">{{ form.signature_image.errors }}</div>
+        {% endif %}
+        <div id="signature-client-error" class="field-errors" role="alert" hidden></div>
+        <p id="signature-processing-status" class="help-text" role="status" aria-live="polite" hidden></p>
       </div>
-    </div>
-    <div class="form-actions" style="margin-top: 1rem;">
-      <button class="button primary" type="submit">Save signature</button>
-      <a class="button secondary" href="{% url 'dashboard' %}">Back to dashboard</a>
-    </div>
-  </form>
-</section>
+
+      <div id="cleaned-preview-wrap" class="signature-preview-wrap" hidden>
+        <p class="help-text">Enhanced transparent signature preview:</p>
+        <div class="signature-preview-frame dashed">
+          <canvas id="signature-clean-canvas" class="signature-preview-img" role="img" aria-label="Cleaned transparent signature preview"></canvas>
+        </div>
+      </div>
+
+      <div class="form-actions">
+        <a class="button secondary" href="{% url 'dashboard' %}">Back to dashboard</a>
+        <button id="signature-submit-btn" class="button primary" type="submit" data-loading-text="Saving signature...">Save signature</button>
+      </div>
+    </form>
+  </section>
+</div>
 <script>
-  (function () {
+  (() => {
     const fileInput = document.getElementById("{{ form.signature_image.id_for_label }}");
     const previewWrap = document.getElementById("cleaned-preview-wrap");
     const canvas = document.getElementById("signature-clean-canvas");
-    if (!fileInput || !canvas) return;
+    const clientError = document.getElementById("signature-client-error");
+    const statusText = document.getElementById("signature-processing-status");
+    const submitBtn = document.getElementById("signature-submit-btn");
+    const maxBytes = {{ max_upload_size_mb }} * 1024 * 1024;
+    if (!fileInput || !canvas || !previewWrap) return;
 
-    fileInput.addEventListener("change", function () {
+    const showClientError = (msg) => {
+      if (!clientError) return;
+      clientError.textContent = msg;
+      clientError.hidden = !msg;
+    };
+
+    const setProcessingState = (busy, message) => {
+      if (submitBtn) {
+        submitBtn.disabled = busy;
+        submitBtn.setAttribute("aria-busy", String(busy));
+        submitBtn.classList.toggle("is-loading", busy);
+      }
+      if (statusText) {
+        statusText.textContent = message || "";
+        statusText.hidden = !message;
+      }
+    };
+
+    fileInput.addEventListener("change", () => {
+      showClientError("");
+      setProcessingState(false, "");
       const file = fileInput.files && fileInput.files[0];
-      if (!file || !file.type.startsWith("image/")) return;
+      if (!file) {
+        previewWrap.hidden = true;
+        return;
+      }
+      if (!["image/png", "image/jpeg"].includes(file.type)) {
+        previewWrap.hidden = true;
+        showClientError("Please select a PNG or JPEG image file.");
+        return;
+      }
+      if (file.size > maxBytes) {
+        previewWrap.hidden = true;
+        showClientError("Selected image exceeds the {{ max_upload_size_mb }} MB size limit.");
+        return;
+      }
+
+      setProcessingState(true, "Cleaning paper background and preparing transparent preview...");
       const reader = new FileReader();
-      reader.onload = function (ev) {
+      reader.onerror = () => {
+        setProcessingState(false, "");
+        previewWrap.hidden = true;
+        showClientError("Could not read the selected image file. Please try another image.");
+      };
+      reader.onload = (ev) => {
         const img = new Image();
-        img.onload = function () {
+        img.onerror = () => {
+          setProcessingState(false, "");
+          previewWrap.hidden = true;
+          showClientError("The selected file could not be decoded as a valid image.");
+        };
+        img.onload = () => {
           const maxDim = 900;
           const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
           const w = Math.max(1, Math.round(img.width * scale));
@@ -107,16 +186,20 @@
           const outCtx = canvas.getContext("2d");
           outCtx.clearRect(0, 0, cropW, cropH);
           outCtx.drawImage(off, minX, minY, cropW, cropH, 0, 0, cropW, cropH);
-          previewWrap.style.display = "block";
+          previewWrap.hidden = false;
 
           if (typeof DataTransfer !== "undefined" && canvas.toBlob) {
-            canvas.toBlob(function (blob) {
-              if (!blob) return;
-              const cleanFile = new File([blob], "signature.png", { type: "image/png" });
-              const dt = new DataTransfer();
-              dt.items.add(cleanFile);
-              fileInput.files = dt.files;
+            canvas.toBlob((blob) => {
+              if (blob) {
+                const cleanFile = new File([blob], "signature.png", { type: "image/png" });
+                const dt = new DataTransfer();
+                dt.items.add(cleanFile);
+                fileInput.files = dt.files;
+              }
+              setProcessingState(false, "Preview ready. Click Save signature to apply.");
             }, "image/png");
+          } else {
+            setProcessingState(false, "Preview ready. Click Save signature to apply.");
           }
         };
         img.src = ev.target.result;

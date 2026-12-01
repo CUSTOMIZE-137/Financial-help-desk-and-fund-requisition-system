@@ -3,6 +3,7 @@
 from django.contrib import admin, messages
 from django.contrib.auth.admin import UserAdmin as DjangoUserAdmin
 
+from requisitions.auth_security import unlock_user_account
 from requisitions.enrollment import issue_temporary_credentials
 from requisitions.models import (
     AccountabilitySubmission,
@@ -34,7 +35,18 @@ class UserAdmin(DjangoUserAdmin):
                 )
             },
         ),
+        (
+            "Sign-in security",
+            {
+                "fields": (
+                    "failed_login_attempts",
+                    "last_failed_login_at",
+                    "locked_until",
+                )
+            },
+        ),
     )
+    readonly_fields = ("failed_login_attempts", "last_failed_login_at", "locked_until")
     add_fieldsets = DjangoUserAdmin.add_fieldsets + (
         (
             "Help desk access",
@@ -54,10 +66,29 @@ class UserAdmin(DjangoUserAdmin):
         "role",
         "department",
         "must_change_password",
+        "locked_status",
         "is_active",
     )
     list_filter = ("role", "department", "must_change_password", "is_active")
-    actions = ["reissue_temporary_credentials_and_invite"]
+    actions = ["reissue_temporary_credentials_and_invite", "unlock_selected_accounts"]
+
+    @admin.display(boolean=True, description="Locked out")
+    def locked_status(self, obj):
+        """Show whether the account is currently under a temporary login lockout."""
+        return obj.is_locked_out
+
+    @admin.action(description="Unlock selected user accounts")
+    def unlock_selected_accounts(self, request, queryset):
+        """Clear failed login counters and temporary lockouts for selected accounts."""
+        count = 0
+        for user in queryset:
+            unlock_user_account(user)
+            count += 1
+        self.message_user(
+            request,
+            f"Unlocked {count} user account(s).",
+            level=messages.SUCCESS,
+        )
 
     @admin.action(description="Generate temporary password & send invitation email")
     def reissue_temporary_credentials_and_invite(self, request, queryset):

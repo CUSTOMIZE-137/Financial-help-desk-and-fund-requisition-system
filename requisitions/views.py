@@ -5,17 +5,29 @@ from datetime import date
 from decimal import Decimal
 
 from django.conf import settings
-from django.contrib import messages
-from django.contrib.auth import authenticate, login, logout, update_session_auth_hash
+from django.contrib import admin, messages
+from django.contrib.admin.forms import AdminAuthenticationForm
+from django.contrib.auth import (
+    REDIRECT_FIELD_NAME,
+    authenticate,
+    login,
+    logout,
+    update_session_auth_hash,
+)
 from django.contrib.auth.decorators import login_required
 from django.core.cache import cache
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.files.storage import default_storage
 from django.db import connection, transaction
 from django.db.models import Count, Q
+from django.forms.forms import NON_FIELD_ERRORS
+from django.forms.utils import ErrorDict
 from django.http import FileResponse, Http404, HttpResponse, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
+from django.templatetags.static import static
+from django.urls import reverse
 from django.utils import timezone
+from django.utils.html import escape as xml_escape
 from django.utils.http import url_has_allowed_host_and_scheme
 from django.utils.text import get_valid_filename
 from django.views.decorators.http import require_GET, require_http_methods, require_POST
@@ -26,10 +38,17 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from app.workflow import ROLE_STAGE_MAP
+from requisitions.auth_security import (
+    check_login_allowed,
+    record_failed_login,
+    record_successful_login,
+)
 from requisitions.cache import (
     get_cached_dashboard_counts,
     get_cached_requisition_pdf,
 )
+from requisitions.context_processors import resolve_canonical_origin
+from requisitions.middleware import is_preview_or_default_vercel_host
 
 from requisitions.enrollment import (
     enroll_user,
@@ -43,6 +62,7 @@ from requisitions.forms import (
     RequisitionForm,
     UserEnrollmentForm,
     UserSignatureForm,
+    normalize_numeric_string,
 )
 from requisitions.models import (
     AccountabilitySubmission,
@@ -71,6 +91,107 @@ from requisitions.workflow import (
     filter_queryset_by_role,
     transition_requisition,
 )
+
+
+@require_GET
+def robots_txt_view(request):
+    """Serve robots.txt: block crawlers on preview/Vercel domains and private routes."""
+    if is_preview_or_default_vercel_host(request):
+        lines = [
+            "User-agent: *",
+            "Disallow: /",
+        ]
+    else:
+        origin = resolve_canonical_origin(request)
+        lines = [
+            "User-agent: *",
+            "Allow: /login/",
+            "Disallow: /admin/",
+            "Disallow: /api/",
+            "Disallow: /requisitions/",
+            "Disallow: /approval-queue/",
+            "Disallow: /reports/",
+            "Disallow: /users/",
+            "Disallow: /signature/",
+            "Disallow: /password-change/",
+            "Disallow: /healthz/",
+            "Disallow: /readyz/",
+            f"Sitemap: {origin}{reverse('sitemap-xml')}",
+        ]
+    return HttpResponse("\n".join(lines) + "\n", content_type="text/plain; charset=utf-8")
+
+
+@require_GET
+def sitemap_xml_view(request):
+    """Serve a valid XML sitemap for the canonical public entry point."""
+    origin = resolve_canonical_origin(request)
+    login_loc = xml_escape(f"{origin}{reverse('login')}")
+    lastmod = timezone.localdate().isoformat()
+    xml_body = (
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">\n'
+        "  <url>\n"
+        f"    <loc>{login_loc}</loc>\n"
+        f"    <lastmod>{lastmod}</lastmod>\n"
+        "    <changefreq>monthly</changefreq>\n"
+        "    <priority>1.0</priority>\n"
+        "  </url>\n"
+        "</urlset>\n"
+    )
+    return HttpResponse(xml_body, content_type="application/xml; charset=utf-8")
+
+
+@require_GET
+def web_manifest_view(request):
+    """Serve the web app manifest for installable icons and theme metadata."""
+    manifest = {
+        "name": f"{getattr(settings, 'SITE_NAME', 'FinanceDesk')} — Financial Help Desk & Fund Requisition System",
+        "short_name": getattr(settings, "SITE_NAME", "FinanceDesk"),
+        "description": "Submit fund requisitions, route multi-stage approvals, track disbursements, and reconcile accountability.",
+        "start_url": "/",
+        "display": "standalone",
+        "background_color": "#faf7f0",
+        "theme_color": "#292421",
+        "icons": [
+            {
+                "src": static("images/apple-touch-icon.png"),
+                "sizes": "180x180",
+                "type": "image/png",
+            },
+            {
+                "src": static("images/favicon-32x32.png"),
+                "sizes": "32x32",
+                "type": "image/png",
+            },
+            {
+                "src": static("images/favicon-16x16.png"),
+                "sizes": "16x16",
+                "type": "image/png",
+            },
+        ],
+    }
+    return JsonResponse(manifest, content_type="application/manifest+json")
+
+
+def bad_request_view(request, exception=None):
+    """Render a helpful branded 400 Bad Request page."""
+    return render(request, "400.html", status=400)
+
+
+def permission_denied_view(request, exception=None):
+    """Render a helpful branded 403 Access Denied page."""
+    detail = str(exception) if exception else ""
+    return render(request, "403.html", {"error_detail": detail}, status=403)
+
+
+def page_not_found_view(request, exception=None):
+    """Render a helpful branded 404 Not Found page."""
+    return render(request, "404.html", {"requested_path": request.path}, status=404)
+
+
+def server_error_view(request):
+    """Render a standalone branded 500 Server Error page without querying the database."""
+    return render(request, "500.html", status=500)
 
 
 @require_GET
@@ -120,36 +241,58 @@ def readyz_view(request):
     )
 
 
-def _dashboard_context(user):
-    """Build role-scoped dashboard totals (in a single cached aggregate query) and latest requests."""
+_IN_REVIEW_STATUSES = (
+    Requisition.STATUS_PENDING_SUPERVISOR,
+    Requisition.STATUS_PENDING_ME,
+    Requisition.STATUS_PENDING_PROGRAM_LEAD,
+    Requisition.STATUS_PENDING_EXECUTIVE_DIRECTOR,
+    Requisition.STATUS_PENDING_FINANCE,
+)
+_ACCOUNTABILITY_STATUSES = (
+    Requisition.STATUS_DISBURSED,
+    Requisition.STATUS_AWAITING_ACCOUNTABILITY,
+)
+_ACTION_NEEDED_OWN_STATUSES = (
+    Requisition.STATUS_DRAFT,
+    Requisition.STATUS_REVISION_REQUESTED,
+    Requisition.STATUS_DISBURSED,
+)
+_VALID_DASHBOARD_FILTERS = frozenset(
+    {"", "action_needed", "in_review", "accountability", "completed", "draft", "revision", "rejected"}
+)
+_DASHBOARD_PAGE_SIZE = 10
+
+
+def _dashboard_context(user, *, status_filter="", search_query="", page_number=1):
+    """Build role-scoped dashboard totals (in a single cached aggregate query) and paginated requests."""
     requisitions = filter_queryset_by_role(
         user, Requisition.objects.select_related("requestor")
     )
 
     def _compute_counts():
+        role_stage = ROLE_STAGE_MAP.get(user.role)
+        queue_q = Q(pk__isnull=True)
+        if role_stage:
+            if user.role == User.ROLE_SUPERVISOR:
+                if user.department:
+                    queue_q = Q(
+                        status=role_stage,
+                        activity_type=Requisition.ACTIVITY_NON_ADMINISTRATIVE,
+                        department=user.department,
+                    )
+            else:
+                queue_q = Q(status=role_stage)
+
         agg = requisitions.aggregate(
             total=Count("id", distinct=True),
             in_review=Count(
                 "id",
-                filter=Q(
-                    status__in=[
-                        Requisition.STATUS_PENDING_SUPERVISOR,
-                        Requisition.STATUS_PENDING_ME,
-                        Requisition.STATUS_PENDING_PROGRAM_LEAD,
-                        Requisition.STATUS_PENDING_EXECUTIVE_DIRECTOR,
-                        Requisition.STATUS_PENDING_FINANCE,
-                    ]
-                ),
+                filter=Q(status__in=_IN_REVIEW_STATUSES),
                 distinct=True,
             ),
             accountability=Count(
                 "id",
-                filter=Q(
-                    status__in=[
-                        Requisition.STATUS_DISBURSED,
-                        Requisition.STATUS_AWAITING_ACCOUNTABILITY,
-                    ]
-                ),
+                filter=Q(status__in=_ACCOUNTABILITY_STATUSES),
                 distinct=True,
             ),
             completed=Count(
@@ -157,25 +300,127 @@ def _dashboard_context(user):
                 filter=Q(status=Requisition.STATUS_COMPLETED),
                 distinct=True,
             ),
+            own_drafts=Count(
+                "id",
+                filter=Q(requestor=user, status=Requisition.STATUS_DRAFT),
+                distinct=True,
+            ),
+            own_revisions=Count(
+                "id",
+                filter=Q(requestor=user, status=Requisition.STATUS_REVISION_REQUESTED),
+                distinct=True,
+            ),
+            own_disbursed=Count(
+                "id",
+                filter=Q(requestor=user, status=Requisition.STATUS_DISBURSED),
+                distinct=True,
+            ),
+            action_needed=Count(
+                "id",
+                filter=Q(requestor=user, status__in=_ACTION_NEEDED_OWN_STATUSES),
+                distinct=True,
+            ),
+            my_queue=Count("id", filter=queue_q, distinct=True),
         )
         return {
             "total": agg["total"] or 0,
             "in_review": agg["in_review"] or 0,
             "accountability": agg["accountability"] or 0,
             "completed": agg["completed"] or 0,
+            "own_drafts": agg["own_drafts"] or 0,
+            "own_revisions": agg["own_revisions"] or 0,
+            "own_disbursed": agg["own_disbursed"] or 0,
+            "action_needed": agg["action_needed"] or 0,
+            "my_queue": agg["my_queue"] or 0,
         }
 
+    counts = get_cached_dashboard_counts(user, _compute_counts)
+    normalized_filter = status_filter if status_filter in _VALID_DASHBOARD_FILTERS else ""
+    cleaned_query = (search_query or "").strip()
+
+    filtered = requisitions
+    if normalized_filter == "in_review":
+        filtered = filtered.filter(status__in=_IN_REVIEW_STATUSES)
+    elif normalized_filter == "accountability":
+        filtered = filtered.filter(status__in=_ACCOUNTABILITY_STATUSES)
+    elif normalized_filter == "completed":
+        filtered = filtered.filter(status=Requisition.STATUS_COMPLETED)
+    elif normalized_filter == "action_needed":
+        filtered = filtered.filter(requestor=user, status__in=_ACTION_NEEDED_OWN_STATUSES)
+    elif normalized_filter == "draft":
+        filtered = filtered.filter(status=Requisition.STATUS_DRAFT)
+    elif normalized_filter == "revision":
+        filtered = filtered.filter(status=Requisition.STATUS_REVISION_REQUESTED)
+    elif normalized_filter == "rejected":
+        filtered = filtered.filter(status=Requisition.STATUS_REJECTED)
+
+    if cleaned_query:
+        query_filter = (
+            Q(title__icontains=cleaned_query)
+            | Q(requestor__first_name__icontains=cleaned_query)
+            | Q(requestor__last_name__icontains=cleaned_query)
+            | Q(requestor__username__icontains=cleaned_query)
+            | Q(voucher_number__icontains=cleaned_query)
+            | Q(department__icontains=cleaned_query)
+        )
+        numeric_id = cleaned_query.lstrip("#")
+        if numeric_id.isdigit():
+            query_filter |= Q(pk=int(numeric_id))
+        filtered = filtered.filter(query_filter)
+
+    is_filtered = bool(normalized_filter or cleaned_query)
+    if not is_filtered:
+        filtered_total = counts["total"]
+    else:
+        filtered_total = filtered.count()
+
+    total_pages = max(1, (filtered_total + _DASHBOARD_PAGE_SIZE - 1) // _DASHBOARD_PAGE_SIZE)
+    try:
+        current_page = int(page_number)
+    except (TypeError, ValueError):
+        current_page = 1
+    current_page = max(1, min(current_page, total_pages))
+
+    offset = (current_page - 1) * _DASHBOARD_PAGE_SIZE
+    page_items = list(filtered[offset : offset + _DASHBOARD_PAGE_SIZE])
+    range_start = offset + 1 if page_items else 0
+    range_end = offset + len(page_items)
+
     return {
-        "requisitions": list(requisitions[:10]),
+        "requisitions": page_items,
         "can_download_form": can_download_requisition_form(user),
-        "counts": get_cached_dashboard_counts(user, _compute_counts),
+        "counts": counts,
+        "status_filter": normalized_filter,
+        "search_query": cleaned_query,
+        "is_filtered": is_filtered,
+        "filtered_total": filtered_total,
+        "page_number": current_page,
+        "total_pages": total_pages,
+        "has_prev": current_page > 1,
+        "has_next": current_page < total_pages,
+        "prev_page": current_page - 1,
+        "next_page": current_page + 1,
+        "range_start": range_start,
+        "range_end": range_end,
     }
 
 
 @login_required
 def dashboard_view(request):
-    """Render the signed-in user's request summary."""
-    return render(request, "requisitions/dashboard.html", _dashboard_context(request.user))
+    """Render the signed-in user's searchable, filterable, paginated request workspace."""
+    status_filter = (request.GET.get("status") or "").strip().lower()
+    search_query = (request.GET.get("q") or "").strip()
+    page_number = request.GET.get("page", "1")
+    return render(
+        request,
+        "requisitions/dashboard.html",
+        _dashboard_context(
+            request.user,
+            status_filter=status_filter,
+            search_query=search_query,
+            page_number=page_number,
+        ),
+    )
 
 
 def _report_period(period, year, month=None, quarter=None):
@@ -203,6 +448,7 @@ def internal_audit_report_view(request):
     period = request.GET.get("period", "month")
     if period not in {"month", "quarter", "year"}:
         period = "month"
+    invalid_period = False
     try:
         year = int(request.GET.get("year", today.year))
         month = int(request.GET.get("month", today.month))
@@ -210,7 +456,14 @@ def internal_audit_report_view(request):
         if not 2000 <= year <= 2100 or not 1 <= month <= 12 or not 1 <= quarter <= 4:
             raise ValueError
     except (TypeError, ValueError):
-        raise ValidationError("Report period values are invalid.")
+        invalid_period = True
+        year = today.year
+        month = today.month
+        quarter = ((today.month - 1) // 3) + 1
+        messages.error(
+            request,
+            "Invalid report period selected. Showing the current reporting period instead.",
+        )
 
     start, end = _report_period(period, year, month=month, quarter=quarter)
     requisitions = list(
@@ -272,9 +525,13 @@ def internal_audit_report_view(request):
             "selected_month": month,
             "selected_quarter": quarter,
             "year_choices": range(today.year - 5, today.year + 1),
-            "month_choices": range(1, 13),
+            "month_choices": [
+                (month_num, date(2000, month_num, 1).strftime("%B"))
+                for month_num in range(1, 13)
+            ],
             "quarter_choices": range(1, 5),
         },
+        status=400 if invalid_period else 200,
     )
 
 
@@ -314,18 +571,88 @@ def approval_queue_view(request):
     return render(request, "requisitions/approval_queue.html", {"requisitions": queue})
 
 
+def _render_admin_login_blocked(request, protection, extra_context=None):
+    """Render the Django admin login page with HTTP 429 and Retry-After when blocked."""
+    submitted_username = request.POST.get("username", "").strip()
+    form = AdminAuthenticationForm(request, initial={"username": submitted_username})
+    # Populate non-field errors without invoking form.full_clean() / authenticate().
+    form._errors = ErrorDict({NON_FIELD_ERRORS: form.error_class([protection.message])})
+    context = {
+        **admin.site.each_context(request),
+        "title": "Log in",
+        "subtitle": None,
+        "app_path": request.get_full_path(),
+        "username": submitted_username,
+        "form": form,
+        REDIRECT_FIELD_NAME: request.POST.get(
+            REDIRECT_FIELD_NAME, request.GET.get(REDIRECT_FIELD_NAME, "")
+        ),
+        **(extra_context or {}),
+    }
+    response = render(
+        request,
+        admin.site.login_template or "admin/login.html",
+        context,
+        status=429,
+    )
+    response["Retry-After"] = str(protection.retry_after)
+    return response
+
+
+@require_http_methods(["GET", "POST"])
+def protected_admin_login_view(request, extra_context=None):
+    """Wrap Django's admin login with combined IP rate limiting and account lockout."""
+    if request.method != "POST":
+        return admin.site.login(request, extra_context=extra_context)
+
+    username = request.POST.get("username", "").strip()
+    precheck = check_login_allowed(request, username)
+    if not precheck.allowed:
+        return _render_admin_login_blocked(request, precheck, extra_context=extra_context)
+
+    response = admin.site.login(request, extra_context=extra_context)
+    if request.user.is_authenticated:
+        record_successful_login(request.user, username=username)
+        return response
+
+    if username and request.POST.get("password"):
+        failure = record_failed_login(request, username)
+        if not failure.allowed:
+            return _render_admin_login_blocked(request, failure, extra_context=extra_context)
+    return response
+
+
 @require_http_methods(["GET", "POST"])
 def login_view(request):
-    """Authenticate browser credentials and allow only safe local redirects."""
+    """Authenticate browser credentials with IP rate limiting, account lockout, and safe redirects."""
     if request.user.is_authenticated:
         if getattr(request.user, "must_change_password", False):
             return redirect("password-change")
         return redirect("dashboard")
+    submitted_username = ""
     if request.method == "POST":
         username = request.POST.get("username", "").strip()
+        submitted_username = username
         password = request.POST.get("password", "")
+
+        precheck = check_login_allowed(request, username)
+        if not precheck.allowed:
+            messages.error(request, precheck.message)
+            response = render(
+                request,
+                "requisitions/login.html",
+                {
+                    "submitted_username": submitted_username,
+                    "retry_after": precheck.retry_after,
+                },
+                status=429,
+            )
+            response["Retry-After"] = str(precheck.retry_after)
+            return response
+
         user = authenticate(request, username=username, password=password)
         if user is not None:
+            record_successful_login(user, username=username)
             login(request, user)
             if getattr(user, "must_change_password", False):
                 messages.info(
@@ -341,8 +668,24 @@ def login_view(request):
             ):
                 return redirect(next_url)
             return redirect("dashboard")
-        messages.error(request, "Invalid username or password.")
-    return render(request, "requisitions/login.html")
+
+        failure = record_failed_login(request, username)
+        if not failure.allowed:
+            messages.error(request, failure.message)
+            response = render(
+                request,
+                "requisitions/login.html",
+                {
+                    "submitted_username": submitted_username,
+                    "retry_after": failure.retry_after,
+                },
+                status=429,
+            )
+            response["Retry-After"] = str(failure.retry_after)
+            return response
+
+        messages.error(request, "Invalid username or password. Please check your credentials and try again.")
+    return render(request, "requisitions/login.html", {"submitted_username": submitted_username})
 
 
 @require_POST
@@ -450,28 +793,38 @@ def user_enrollment_view(request):
                 for err in bulk_errors:
                     messages.error(request, err)
         elif action == "reinvite":
-            target_user = get_object_or_404(User, pk=request.POST.get("user_id"))
-            result = issue_temporary_credentials(
-                target_user,
-                send_invite=True,
-                request=request,
-            )
-            enrolled_results = [result]
-            if result.email_sent:
-                messages.success(
-                    request,
-                    f"Issued a new temporary password for '{target_user.username}' and sent an invitation to {target_user.email}.",
-                )
-            elif result.email_error:
-                messages.warning(
-                    request,
-                    f"Issued a new temporary password for '{target_user.username}', but email delivery failed: {result.email_error}",
-                )
+            raw_user_id = (request.POST.get("user_id") or "").strip()
+            if not raw_user_id.isdigit():
+                messages.error(request, "Invalid user selection for re-invitation.")
             else:
-                messages.success(
-                    request,
-                    f"Issued a new temporary password for '{target_user.username}'.",
-                )
+                target_user = get_object_or_404(User, pk=int(raw_user_id))
+                if target_user.pk == request.user.pk:
+                    messages.warning(
+                        request,
+                        "To change your own password, use the Change password page instead of issuing a temporary password.",
+                    )
+                else:
+                    result = issue_temporary_credentials(
+                        target_user,
+                        send_invite=True,
+                        request=request,
+                    )
+                    enrolled_results = [result]
+                    if result.email_sent:
+                        messages.success(
+                            request,
+                            f"Issued a new temporary password for '{target_user.username}' and sent an invitation to {target_user.email}.",
+                        )
+                    elif result.email_error:
+                        messages.warning(
+                            request,
+                            f"Issued a new temporary password for '{target_user.username}', but email delivery failed: {result.email_error}",
+                        )
+                    else:
+                        messages.success(
+                            request,
+                            f"Issued a new temporary password for '{target_user.username}'.",
+                        )
 
     users = User.objects.all().order_by("username")
     return render(
@@ -489,15 +842,153 @@ def user_enrollment_view(request):
 @login_required
 @require_http_methods(["GET", "POST"])
 def signature_settings_view(request):
-    """Allow the signed-in user to upload or update their saved signature image."""
-    form = UserSignatureForm(
-        request.POST or None, request.FILES or None, instance=request.user
-    )
-    if request.method == "POST" and form.is_valid():
-        form.save()
-        messages.success(request, "Your e-signature image has been saved.")
+    """Allow the signed-in user to upload, replace, or remove their saved signature image."""
+    if request.method == "POST" and request.POST.get("signature_action") == "remove":
+        if request.user.signature_image:
+            request.user.signature_image.delete(save=True)
+            messages.success(request, "Your saved e-signature has been removed.")
+        else:
+            messages.info(request, "You do not have a saved e-signature to remove.")
         return redirect("signature-settings")
+
+    if request.method == "POST":
+        form = UserSignatureForm(request.POST, request.FILES, instance=request.user)
+        if form.is_valid():
+            form.save()
+            messages.success(request, "Your e-signature image has been saved.")
+            return redirect("signature-settings")
+    else:
+        form = UserSignatureForm(instance=request.user)
     return render(request, "requisitions/signature_form.html", {"form": form})
+
+
+def _format_exception_message(exc) -> str:
+    """Return a clean user-facing error message without raw Python list formatting."""
+    if isinstance(exc, ValidationError):
+        return " ".join(exc.messages)
+    return str(exc)
+
+
+def _next_stage_label(requisition) -> str:
+    """Return a concise human-readable description of the requisition's next stage."""
+    status_labels = {
+        Requisition.STATUS_PENDING_SUPERVISOR: "Department Supervisor review",
+        Requisition.STATUS_PENDING_ME: "M&E Officer review",
+        Requisition.STATUS_PENDING_PROGRAM_LEAD: "Program Lead review",
+        Requisition.STATUS_PENDING_EXECUTIVE_DIRECTOR: "Executive Director review",
+        Requisition.STATUS_PENDING_FINANCE: "Finance review & disbursement",
+        Requisition.STATUS_DISBURSED: "Accountability submission by requester",
+        Requisition.STATUS_AWAITING_ACCOUNTABILITY: "Internal Audit verification",
+        Requisition.STATUS_REVISION_REQUESTED: "Requester revision & resubmission",
+        Requisition.STATUS_COMPLETED: "Completed & closed",
+        Requisition.STATUS_REJECTED: "Rejected & closed",
+        Requisition.STATUS_DRAFT: "Draft",
+    }
+    return status_labels.get(requisition.status, requisition.get_status_display())
+
+
+def _build_workflow_progress(requisition) -> dict:
+    """Build connected stage metadata for the visual lifecycle stepper on requisition detail."""
+    if requisition.is_administrative:
+        stages = [
+            ("submit", "Submit", (Requisition.STATUS_DRAFT, Requisition.STATUS_REVISION_REQUESTED)),
+            ("finance", "Finance", (Requisition.STATUS_PENDING_FINANCE,)),
+            ("accountability", "Accountability", (Requisition.STATUS_DISBURSED, Requisition.STATUS_AWAITING_ACCOUNTABILITY)),
+            ("completed", "Completed", (Requisition.STATUS_COMPLETED,)),
+        ]
+    else:
+        stages = [
+            ("submit", "Submit", (Requisition.STATUS_DRAFT, Requisition.STATUS_REVISION_REQUESTED)),
+            ("supervisor", "Supervisor", (Requisition.STATUS_PENDING_SUPERVISOR,)),
+            ("me", "M&E", (Requisition.STATUS_PENDING_ME,)),
+            ("program_lead", "Program Lead", (Requisition.STATUS_PENDING_PROGRAM_LEAD,)),
+            ("ed", "Exec. Director", (Requisition.STATUS_PENDING_EXECUTIVE_DIRECTOR,)),
+            ("finance", "Finance", (Requisition.STATUS_PENDING_FINANCE,)),
+            ("accountability", "Accountability", (Requisition.STATUS_DISBURSED, Requisition.STATUS_AWAITING_ACCOUNTABILITY)),
+            ("completed", "Completed", (Requisition.STATUS_COMPLETED,)),
+        ]
+
+    total_steps = len(stages)
+    is_rejected = requisition.status == Requisition.STATUS_REJECTED
+    is_revision = requisition.status == Requisition.STATUS_REVISION_REQUESTED
+    is_completed = requisition.status == Requisition.STATUS_COMPLETED
+
+    current_index = 0
+    if is_rejected:
+        # Determine the stage at which the request was rejected from the latest log if available.
+        latest_reject = None
+        for log in requisition.logs.all():
+            if log.action == "REJECT":
+                latest_reject = log
+                break
+        reject_stage_status = latest_reject.previous_status if latest_reject else ""
+        current_index = 1
+        for idx, (_, _, statuses) in enumerate(stages):
+            if reject_stage_status in statuses:
+                current_index = idx
+                break
+    else:
+        for idx, (_, _, statuses) in enumerate(stages):
+            if requisition.status in statuses:
+                current_index = idx
+                break
+
+    steps = []
+    for idx, (key, label, _) in enumerate(stages):
+        if is_completed:
+            state = "done"
+        elif is_rejected:
+            if idx < current_index:
+                state = "done"
+            elif idx == current_index:
+                state = "rejected"
+            else:
+                state = "upcoming"
+        elif idx < current_index:
+            state = "done"
+        elif idx == current_index:
+            state = "warning" if is_revision else "current"
+        else:
+            state = "upcoming"
+        steps.append(
+            {
+                "key": key,
+                "number": idx + 1,
+                "label": label,
+                "state": state,
+                "is_current": idx == current_index and not is_completed,
+            }
+        )
+
+    if is_completed:
+        completed_count = total_steps
+        percent = 100
+        summary = f"All {total_steps} stages complete"
+    elif is_rejected:
+        completed_count = current_index
+        percent = round((current_index / total_steps) * 100)
+        summary = f"Stopped at stage {current_index + 1} of {total_steps} (Rejected)"
+    elif is_revision:
+        completed_count = 0
+        percent = round((1 / total_steps) * 100)
+        summary = f"Returned for revision · Stage 1 of {total_steps}"
+    else:
+        completed_count = current_index
+        percent = round(((current_index + 1) / total_steps) * 100)
+        summary = f"Stage {current_index + 1} of {total_steps} · {_next_stage_label(requisition)}"
+
+    return {
+        "steps": steps,
+        "total_steps": total_steps,
+        "completed_count": completed_count,
+        "current_step_number": total_steps if is_completed else current_index + 1,
+        "percent": percent,
+        "summary": summary,
+        "track_label": "Administrative fast-track" if requisition.is_administrative else "Program approval track",
+        "is_rejected": is_rejected,
+        "is_revision": is_revision,
+        "is_completed": is_completed,
+    }
 
 
 def _save_requisition_items(requisition, post_data):
@@ -512,8 +1003,8 @@ def _save_requisition_items(requisition, post_data):
         desc = desc.strip()
         if not desc:
             continue
-        qty_dec = Decimal(qty.strip())
-        unit_cost_dec = Decimal(unit_cost.strip())
+        qty_dec = Decimal(normalize_numeric_string(qty))
+        unit_cost_dec = Decimal(normalize_numeric_string(unit_cost))
         total_dec = (qty_dec * unit_cost_dec).quantize(Decimal("0.01"))
         items_to_create.append(
             RequisitionItem(
@@ -568,7 +1059,8 @@ def requisition_create_view(request):
         request.user.is_superuser or request.user.role == User.ROLE_ADMIN
     ):
         raise PermissionDenied
-    form = RequisitionForm(request.POST or None)
+    initial = {"team_lead": request.user.get_full_name() or request.user.username}
+    form = RequisitionForm(request.POST or None, initial=initial)
     if request.method == "POST" and form.is_valid():
         requisition = form.save(commit=False)
         requisition.requestor = request.user
@@ -579,12 +1071,21 @@ def requisition_create_view(request):
         action_type = request.POST.get("action_type")
         if action_type == "submit":
             try:
-                transition_requisition(requisition.pk, request.user, "SUBMIT")
-                messages.success(request, "Requisition submitted successfully.")
+                updated = transition_requisition(requisition.pk, request.user, "SUBMIT")
+                messages.success(
+                    request,
+                    f"Requisition #{updated.pk} ('{updated.title}') submitted and routed to {_next_stage_label(updated)}.",
+                )
             except Exception as exc:
-                messages.warning(request, f"Requisition saved as draft: {exc}")
+                messages.warning(
+                    request,
+                    f"Requisition #{requisition.pk} was saved as a draft, but could not be submitted: {_format_exception_message(exc)}",
+                )
         else:
-            messages.success(request, "Draft requisition created.")
+            messages.success(
+                request,
+                f"Draft requisition #{requisition.pk} saved. You can finish editing and submit whenever you are ready.",
+            )
         return redirect("requisition-detail", pk=requisition.pk)
     return render(
         request,
@@ -621,12 +1122,21 @@ def requisition_edit_view(request, pk):
         if action_type == "submit":
             action = "RESUBMIT" if requisition.status == Requisition.STATUS_REVISION_REQUESTED else "SUBMIT"
             try:
-                transition_requisition(requisition.pk, request.user, action)
-                messages.success(request, "Requisition submitted successfully.")
+                updated = transition_requisition(requisition.pk, request.user, action)
+                messages.success(
+                    request,
+                    f"Requisition #{updated.pk} ('{updated.title}') submitted and routed to {_next_stage_label(updated)}.",
+                )
             except Exception as exc:
-                messages.warning(request, f"Requisition updated, but submit failed: {exc}")
+                messages.warning(
+                    request,
+                    f"Requisition #{requisition.pk} was updated, but could not be submitted: {_format_exception_message(exc)}",
+                )
         else:
-            messages.success(request, "Requisition updated.")
+            messages.success(
+                request,
+                f"Changes saved to requisition #{requisition.pk}.",
+            )
         return redirect("requisition-detail", pk=requisition.pk)
     return render(
         request,
@@ -642,7 +1152,7 @@ def requisition_edit_view(request, pk):
 
 @login_required
 def requisition_detail_view(request, pk):
-    """Render an authorized request with its history and available actions."""
+    """Render an authorized request with its lifecycle progress, history, and available actions."""
     requisition = get_object_or_404(
         filter_queryset_by_role(
             request.user,
@@ -676,6 +1186,7 @@ def requisition_detail_view(request, pk):
             "logs": requisition.logs.select_related("actor"),
             "accountability": requisition.accountability_submissions.first(),
             "allowed_actions": allowed_actions,
+            "workflow_progress": _build_workflow_progress(requisition),
             "can_download_form": can_download_requisition_form(
                 request.user, requisition, delegate_roles=delegate_roles
             ),
@@ -693,14 +1204,14 @@ def requisition_detail_view(request, pk):
 @login_required
 @require_POST
 def requisition_action_view(request, pk):
-    """Apply a validated workflow action and report any expected rejection."""
+    """Apply a validated workflow action and report clear confirmation or recovery guidance."""
     requisition = get_object_or_404(
         filter_queryset_by_role(request.user, Requisition.objects.all()), pk=pk
     )
     action = request.POST.get("action", "")
     comments = request.POST.get("comments", "")
     try:
-        transition_requisition(
+        updated = transition_requisition(
             requisition.pk,
             request.user,
             action,
@@ -716,7 +1227,40 @@ def requisition_action_view(request, pk):
         for error in errors:
             messages.error(request, error)
     else:
-        messages.success(request, "Requisition status updated.")
+        if action == "APPROVE" and updated.status == Requisition.STATUS_DISBURSED:
+            method_label = updated.get_disbursement_method_display() or "recorded method"
+            voucher_note = f" (Voucher {updated.voucher_number})" if updated.voucher_number else ""
+            messages.success(
+                request,
+                f"Requisition #{updated.pk} ('{updated.title}') disbursed via {method_label}{voucher_note}. Requester can now submit accountability.",
+            )
+        elif action == "APPROVE":
+            messages.success(
+                request,
+                f"Requisition #{updated.pk} ('{updated.title}') approved and routed to {_next_stage_label(updated)}.",
+            )
+        elif action == "REQUEST_REVISION":
+            messages.success(
+                request,
+                f"Revision requested for Requisition #{updated.pk} ('{updated.title}'). Returned to the requester with your comments.",
+            )
+        elif action == "REJECT":
+            messages.success(
+                request,
+                f"Requisition #{updated.pk} ('{updated.title}') has been rejected and closed.",
+            )
+        elif action == "FINALIZE_ACCOUNTABILITY":
+            messages.success(
+                request,
+                f"Requisition #{updated.pk} ('{updated.title}') accountability validated and marked Completed.",
+            )
+        elif action in ("SUBMIT", "RESUBMIT"):
+            messages.success(
+                request,
+                f"Requisition #{updated.pk} ('{updated.title}') submitted and routed to {_next_stage_label(updated)}.",
+            )
+        else:
+            messages.success(request, f"Requisition #{updated.pk} status updated.")
         if action in (
             "APPROVE",
             "REQUEST_REVISION",
@@ -969,15 +1513,43 @@ class RequisitionActionView(APIView):
 
 
 class LoginAPIView(APIView):
-    """Create a Django session from valid API credentials."""
+    """Create a Django session from valid API credentials with IP rate limiting and lockout."""
 
     permission_classes = [permissions.AllowAny]
 
     def post(self, request):
         """Authenticate the supplied credentials and start a browser-compatible session."""
+        raw_username = str(request.data.get("username", "") or "").strip()
+        precheck = check_login_allowed(request, raw_username)
+        if not precheck.allowed:
+            return Response(
+                {
+                    "detail": precheck.message,
+                    "code": precheck.reason,
+                    "retry_after": precheck.retry_after,
+                },
+                status=status.HTTP_429_TOO_MANY_REQUESTS,
+                headers={"Retry-After": str(precheck.retry_after)},
+            )
+
         serializer = LoginSerializer(data=request.data, context={"request": request})
-        serializer.is_valid(raise_exception=True)
+        if not serializer.is_valid():
+            if raw_username and request.data.get("password"):
+                failure = record_failed_login(request, raw_username)
+                if not failure.allowed:
+                    return Response(
+                        {
+                            "detail": failure.message,
+                            "code": failure.reason,
+                            "retry_after": failure.retry_after,
+                        },
+                        status=status.HTTP_429_TOO_MANY_REQUESTS,
+                        headers={"Retry-After": str(failure.retry_after)},
+                    )
+            return Response(serializer.errors, status=status.HTTP_400_BAD_REQUEST)
+
         user = serializer.validated_data["user"]
+        record_successful_login(user, username=raw_username)
         login(request, user)
         return Response(
             {

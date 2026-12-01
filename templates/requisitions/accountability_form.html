@@ -1,19 +1,116 @@
 {% extends "requisitions/base.html" %}
-{% block title %}Submit accountability · FinanceDesk{% endblock %}
+{% block title %}Submit accountability · {{ requisition.title }} · FinanceDesk{% endblock %}
+{% block meta_description %}Submit post-disbursement actual spend, activity report, and supporting receipt or invoice files for requisition #{{ requisition.pk }}.{% endblock %}
+{% block og_title %}Submit accountability · FinanceDesk{% endblock %}
+{% block twitter_title %}Submit accountability · FinanceDesk{% endblock %}
 {% block content %}
-<!-- Multipart encoding is required for receipt and invoice file uploads. -->
 <div class="narrow">
-  <a class="back-link" href="{% url 'requisition-detail' requisition.pk %}">← Back to request</a>
-  <p class="eyebrow">POST-DISBURSEMENT</p>
-  <h1>Submit accountability</h1>
-  <p class="muted">Request: {{ requisition.title }} · {{ requisition.currency }} {{ requisition.amount|floatformat:2 }}. Any unspent balance is calculated from your reported spend and reconciled at close.</p>
-  <section class="panel form-panel">
+  <a class="back-link" href="{% url 'requisition-detail' requisition.pk %}">&larr; Back to request</a>
+  <div class="page-heading">
+    <div>
+      <p class="eyebrow">Post-disbursement</p>
+      <h1>Submit accountability</h1>
+      <p class="muted">Request: {{ requisition.title }} &middot; {{ requisition.currency }} {{ requisition.amount|floatformat:2 }}. Any unspent balance is calculated from your reported spend and reconciled at close.</p>
+    </div>
+  </div>
+  <section class="panel form-panel" aria-label="Accountability evidence form">
     <form method="post" enctype="multipart/form-data">
       {% csrf_token %}
-      {{ form.as_p }}
-      <p class="help-text">Accepted file types: PDF, JPG, JPEG, PNG. Maximum size: 15 MB per file.</p>
-      <div class="form-actions"><a class="button secondary" href="{% url 'requisition-detail' requisition.pk %}">Cancel</a><button class="button primary" type="submit">Submit for review</button></div>
+      {% if form.non_field_errors %}
+        <div class="form-errors" role="alert">{{ form.non_field_errors }}</div>
+      {% endif %}
+
+      <div class="form-field">
+        <label for="{{ form.actual_amount_spent.id_for_label }}">{{ form.actual_amount_spent.label }} ({{ requisition.currency }}) <span class="required-mark">*</span></label>
+        {{ form.actual_amount_spent }}
+        <p class="help-text">Commas are accepted (e.g. 450,000).</p>
+        {% if form.actual_amount_spent.errors %}
+          <div class="field-errors" role="alert">{{ form.actual_amount_spent.errors }}</div>
+        {% endif %}
+      </div>
+
+      <div id="accountability-balance" class="balance-summary" data-approved-amount="{{ requisition.amount }}" data-currency="{{ requisition.currency }}" aria-live="polite">
+        <div><span>Approved budget</span><strong id="balance-approved">{{ requisition.currency }} {{ requisition.amount|floatformat:2 }}</strong></div>
+        <div><span>Reported spend</span><strong id="balance-spent">{{ requisition.currency }} 0.00</strong></div>
+        <div><span>Unspent balance</span><strong id="balance-unspent">{{ requisition.currency }} {{ requisition.amount|floatformat:2 }}</strong></div>
+      </div>
+
+      <div class="form-field">
+        <label for="{{ form.activity_report.id_for_label }}">{{ form.activity_report.label }} <span class="required-mark">*</span></label>
+        {{ form.activity_report }}
+        {% if form.activity_report.errors %}
+          <div class="field-errors" role="alert">{{ form.activity_report.errors }}</div>
+        {% endif %}
+      </div>
+
+      <div class="form-grid-2">
+        <div class="form-field">
+          <label for="{{ form.receipt_reference.id_for_label }}">{{ form.receipt_reference.label }}</label>
+          {{ form.receipt_reference }}
+          {% if form.receipt_reference.errors %}
+            <div class="field-errors" role="alert">{{ form.receipt_reference.errors }}</div>
+          {% endif %}
+        </div>
+        <div class="form-field">
+          <label for="{{ form.invoice_reference.id_for_label }}">{{ form.invoice_reference.label }}</label>
+          {{ form.invoice_reference }}
+          {% if form.invoice_reference.errors %}
+            <div class="field-errors" role="alert">{{ form.invoice_reference.errors }}</div>
+          {% endif %}
+        </div>
+      </div>
+
+      <div class="form-grid-2">
+        <div class="form-field">
+          <label for="{{ form.receipt_file.id_for_label }}">{{ form.receipt_file.label }}</label>
+          {{ form.receipt_file }}
+          {% if form.receipt_file.errors %}
+            <div class="field-errors" role="alert">{{ form.receipt_file.errors }}</div>
+          {% endif %}
+        </div>
+        <div class="form-field">
+          <label for="{{ form.invoice_file.id_for_label }}">{{ form.invoice_file.label }}</label>
+          {{ form.invoice_file }}
+          {% if form.invoice_file.errors %}
+            <div class="field-errors" role="alert">{{ form.invoice_file.errors }}</div>
+          {% endif %}
+        </div>
+      </div>
+
+      <p class="help-text">Accepted file types: PDF, JPG, JPEG, PNG. Maximum size: {{ max_upload_size_mb }} MB per file. Provide at least one receipt or invoice reference or file when reporting spend.</p>
+
+      <div class="form-actions">
+        <a class="button secondary" href="{% url 'requisition-detail' requisition.pk %}">Cancel</a>
+        <button class="button primary" type="submit" data-loading-text="Submitting...">Submit for review</button>
+      </div>
     </form>
   </section>
 </div>
+<script>
+  (() => {
+    const spentInput = document.getElementById("{{ form.actual_amount_spent.id_for_label }}");
+    const box = document.getElementById("accountability-balance");
+    const spentEl = document.getElementById("balance-spent");
+    const unspentEl = document.getElementById("balance-unspent");
+    if (!spentInput || !box || !spentEl || !unspentEl) return;
+
+    const approved = Number(box.dataset.approvedAmount) || 0;
+    const currency = box.dataset.currency || "UGX";
+    const fmt = (val) => `${currency} ${val.toLocaleString("en-UG", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+
+    const updateBalance = () => {
+      const cleaned = String(spentInput.value || "").replace(/^(?:[A-Za-z]{2,5}|[$€£¥])\s*/, "").replace(/[,\s]/g, "");
+      const spent = Number(cleaned);
+      const validSpent = Number.isFinite(spent) && spent >= 0 ? spent : 0;
+      const unspent = approved - validSpent;
+      spentEl.textContent = fmt(validSpent);
+      unspentEl.textContent = fmt(unspent);
+      unspentEl.classList.toggle("status-text-danger", unspent < 0);
+      unspentEl.classList.toggle("status-text-success", unspent >= 0);
+    };
+
+    spentInput.addEventListener("input", updateBalance);
+    updateBalance();
+  })();
+</script>
 {% endblock %}

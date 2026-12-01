@@ -28,8 +28,8 @@ At any approval stage, an approver can request a revision or reject the request.
 
 ## Requirements
 
-- Python 3.10+
-- SQLite for a local development database (included with Python), or PostgreSQL
+- Python 3.10+ and SQLite (included with Python) or PostgreSQL for native local development, **or**
+- Docker Engine / Docker Desktop with Docker Compose v2 (`docker compose`) for containerized local execution
 
 ## Local setup
 
@@ -45,7 +45,112 @@ python manage.py runserver
 
 By default, the app uses SQLite at `db.sqlite3` and local development settings. Sign in at `http://127.0.0.1:8000/admin/` with the superuser, then create staff accounts. Set each account's role and department in the admin before testing the workflow. The dashboard is at `http://127.0.0.1:8000/`.
 
-To configure environment variables, copy `.env.example` to `.env` and export its values in your shell. For PostgreSQL, set ` DATABASE_URL` (or `POSTGRES_URL`) or set `DB_ENGINE=django.db.backends.postgresql` and provide `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, and `DB_PORT`. Set a unique `DJANGO_SECRET_KEY`, `DJANGO_DEBUG=False`, and production `DJANGO_ALLOWED_HOSTS` before deployment. Do not use the example secret outside local development.
+To configure environment variables, copy `.env.example` to `.env` and export its values in your shell. For PostgreSQL, set `DATABASE_URL` (or `POSTGRES_URL`) or set `DB_ENGINE=django.db.backends.postgresql` and provide `DB_NAME`, `DB_USER`, `DB_PASSWORD`, `DB_HOST`, and `DB_PORT`. Set a unique `DJANGO_SECRET_KEY`, `DJANGO_DEBUG=False`, and production `DJANGO_ALLOWED_HOSTS` before deployment. Do not use the example secret outside local development.
+
+## Running locally with Docker
+
+The repository includes a production-ready `Dockerfile` (Python 3.12, Gunicorn, WhiteNoise with pre-built `ManifestStaticFilesStorage` assets, non-root `appuser`, and `/healthz/` liveness checks) and a multi-service `docker-compose.yml` (`db` PostgreSQL 16, `redis` Redis 7, `web`, and `worker`).
+
+### Option 1: Full stack with Docker Compose (recommended)
+
+This mirrors the full production architecture locally (PostgreSQL, Redis cache/sessions, Gunicorn + WhiteNoise, shared media volume, and the durable background task worker):
+
+1. **Build and start all services** (works out of the box without editing `.env`):
+   ```bash
+   docker compose up --build -d
+   ```
+   On startup, `web` automatically runs `python manage.py migrate --noinput` before launching Gunicorn, and `worker` waits until `web` passes its health check before polling the task queue.
+
+2. **Verify service health**:
+   ```bash
+   docker compose ps
+   curl http://localhost:8001/healthz/
+   curl http://localhost:8001/readyz/
+   ```
+
+3. **Create an administrator account**:
+   ```bash
+   docker compose exec web python manage.py createsuperuser
+   ```
+   Then open `http://localhost:8001/` (or `http://localhost:8001/admin/`). You can enroll additional staff via `/users/enroll/` or `docker compose exec web python manage.py enroll_users ...`.
+
+4. **Useful Docker Compose commands**:
+   ```bash
+   # Follow web and worker logs
+   docker compose logs -f web worker
+
+   # Run Django system checks inside the container
+   docker compose exec web python manage.py check
+
+   # Stop containers (keeps database and uploaded media volumes)
+   docker compose down
+
+   # Stop containers and wipe local database + media volumes
+   docker compose down -v
+   ```
+
+> **Note on local HTTP cookies and host port:** `docker-compose.yml` binds the host loopback port to `8001` by default (`127.0.0.1:8001 -> 8000`) so it does not collide with another system using port `8000`, and sets `SESSION_COOKIE_SECURE=False`, `CSRF_COOKIE_SECURE=False`, and `SECURE_HSTS_SECONDS=0` so sign-in and CSRF work over plain `http://localhost:8001` locally even with `DJANGO_DEBUG=False`. To choose a different host port, set `APP_PORT` (for example `APP_PORT=8002 docker compose up --build -d` or in `.env`) — `CSRF_TRUSTED_ORIGINS` and `SITE_URL` automatically follow `APP_PORT` unless explicitly overridden.
+
+### Option 2: Standalone container (`Dockerfile` only)
+
+To build and test the web image by itself (for example with local SQLite or an external PostgreSQL database):
+
+```bash
+docker build -t financial-helpdesk:local .
+docker run --rm -p 127.0.0.1:8000:8000 \
+  -e DJANGO_DEBUG=True \
+  -e DJANGO_SECRET_KEY=local-dev-secret \
+  -e DJANGO_ALLOWED_HOSTS=localhost,127.0.0.1 \
+  financial-helpdesk:local
+```
+
+When running standalone with a fresh database, apply migrations first (e.g. `docker run --rm ... financial-helpdesk:local python manage.py migrate --noinput`).
+
+### Preparing for AWS EC2 deployment with a `Caddyfile` (two independent systems)
+
+The `Dockerfile` and `docker-compose.yml` are structured so this stack can sit behind a shared **Caddy** reverse proxy on a single AWS EC2 instance alongside a second independent application:
+
+- **Loopback-only port binding & configurable port**: `web` binds to `${APP_BIND_IP:-127.0.0.1}:${APP_PORT:-8001}:8000`, so Gunicorn is never exposed directly to the public internet and will not clash with a co-hosted system on port `8000` (e.g., `127.0.0.1:8000` for the first system and `127.0.0.1:8001` for FinanceDesk).
+- **Strict service isolation**: `db` and `redis` live solely on this project's private `internal` Docker network (`name: financial-helpdesk`), keeping them unreachable from the second system.
+- **Reverse-proxy & TLS readiness**: Gunicorn trusts forwarded headers via `GUNICORN_FORWARDED_ALLOW_IPS` (default `*`), Django honors `X-Forwarded-Proto: https`, `Caddyfile` is excluded from `.dockerignore`, and the container `HEALTHCHECK` automatically uses the first host in `DJANGO_ALLOWED_HOSTS` so custom domains never fail liveness checks.
+- **Production `.env` values behind Caddy HTTPS**:
+  ```dotenv
+  DJANGO_DEBUG=False
+  DJANGO_SECRET_KEY=<generate-a-strong-random-key>
+  POSTGRES_PASSWORD=<generate-a-strong-db-password>
+  APP_BIND_IP=127.0.0.1
+  APP_PORT=8001
+  DJANGO_ALLOWED_HOSTS=finance.mukisafoundation.org
+  CSRF_TRUSTED_ORIGINS=https://finance.mukisafoundation.org
+  SITE_URL=https://finance.mukisafoundation.org
+  CANONICAL_SITE_URL=https://finance.mukisafoundation.org
+  SESSION_COOKIE_SECURE=True
+  CSRF_COOKIE_SECURE=True
+  SECURE_HSTS_SECONDS=31536000
+  SECURE_SSL_REDIRECT=False
+  LOGIN_TRUSTED_PROXY_COUNT=1
+  GUNICORN_WORKERS=2
+  ```
+  Keep `SECURE_SSL_REDIRECT=False` because Caddy handles HTTP-to-HTTPS redirection and automatic TLS certificates.
+- **Routing with the included `Caddyfile` (reverse proxy)**:
+  A reverse-proxy [`Caddyfile`](Caddyfile) configured solely for FinanceDesk (`finance.mukisafoundation.org`, `20MB` upload limit for 15 MB receipt/invoice files, and `/healthz/` active health checks with `Host` and `X-Forwarded-Proto` headers) is included at the repository root (and excluded from the app image via `.dockerignore`). Caddy automatically handles HTTPS certificates, preserves the `Host` header, and forwards `X-Forwarded-Proto` and `X-Forwarded-For` to Gunicorn.
+  - **EC2 host-installed Caddy (systemd)**: copy, link, or `import` this `Caddyfile` into your host `/etc/caddy/Caddyfile` alongside your second system's site block (override `FINANCEDESK_DOMAIN` / `FINANCEDESK_UPSTREAM` if needed; defaults to `127.0.0.1:8001`).
+  - **Containerized Caddy in Docker**: create a shared external network (`docker network create caddy_net`), set `FINANCEDESK_UPSTREAM=financedesk-web:8000`, and attach only `web` to `caddy_net` via a Compose override file (for example `docker-compose.caddy.yml`, which is already ignored by `.dockerignore`):
+    ```yaml
+    services:
+      web:
+        ports: !reset []
+        networks:
+          internal:
+          caddy_net:
+            aliases:
+              - financedesk-web
+
+    networks:
+      caddy_net:
+        external: true
+    ```
+    Start with `docker compose -f docker-compose.yml -f docker-compose.caddy.yml up -d --build`. Each system's `db` and `redis` stay strictly on their own private `internal` network.
 
 ## Deploying on Vercel
 

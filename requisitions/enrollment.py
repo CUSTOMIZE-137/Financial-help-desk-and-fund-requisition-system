@@ -13,6 +13,7 @@ from django.core.exceptions import ValidationError
 from django.core.mail import send_mail
 from django.urls import reverse
 
+from requisitions.auth_security import unlock_user_account
 from requisitions.models import User
 
 _SYMBOLS = "!@#$%^&*-_=+"
@@ -190,6 +191,8 @@ def enroll_user(
     user.set_password(temp_password)
     user.full_clean()
     user.save()
+    if not created:
+        unlock_user_account(user)
 
     email_sent = False
     email_error = ""
@@ -220,6 +223,7 @@ def issue_temporary_credentials(
     user.must_change_password = True
     user.is_active = True
     user.save(update_fields=["password", "must_change_password", "is_active"])
+    unlock_user_account(user)
 
     email_sent = False
     email_error = ""

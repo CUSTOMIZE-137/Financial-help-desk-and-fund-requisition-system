@@ -1,65 +1,111 @@
 {% load static %}
-<!-- Shared page shell: assets, role-aware navigation, flash messages, and content. -->
 <!doctype html>
 <html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>{% block title %}Financial Help Desk{% endblock %}</title>
+  <title>{% block title %}{{ site_name }} · Financial Help Desk{% endblock %}</title>
+  <meta name="description" content="{% block meta_description %}Financial Help Desk and Fund Requisition System for submitting budgets, routing multi-stage approvals, issuing disbursements, and auditing accountability.{% endblock %}">
+  <meta name="robots" content="{% block meta_robots %}{% if is_noindex_page %}noindex, nofollow{% else %}index, follow{% endif %}{% endblock %}">
+  <meta name="theme-color" content="#292421">
+  <link rel="canonical" href="{% block canonical_url %}{{ canonical_url }}{% endblock %}">
+  <link rel="manifest" href="{% url 'web-manifest' %}">
   <link rel="icon" type="image/x-icon" href="{% static 'images/favicon.ico' %}">
   <link rel="icon" type="image/png" sizes="32x32" href="{% static 'images/favicon-32x32.png' %}">
   <link rel="icon" type="image/png" sizes="16x16" href="{% static 'images/favicon-16x16.png' %}">
   <link rel="apple-touch-icon" sizes="180x180" href="{% static 'images/apple-touch-icon.png' %}">
-  <link rel="stylesheet" href="{% static 'css/app.css' %}?v=2">
+  <meta property="og:type" content="website">
+  <meta property="og:locale" content="en_US">
+  <meta property="og:site_name" content="{{ site_name }} — {{ organization_name }}">
+  <meta property="og:title" content="{% block og_title %}{{ site_name }} · Financial Help Desk &amp; Fund Requisition System{% endblock %}">
+  <meta property="og:description" content="{% block og_description %}Submit activity budgets, route multi-stage approvals, issue disbursements, and verify audit-ready liquidations in one workspace.{% endblock %}">
+  <meta property="og:url" content="{{ canonical_url }}">
+  <meta property="og:image" content="{{ og_image_url }}">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta property="og:image:alt" content="{{ site_name }} — {{ organization_name }} Fund Requisition Portal">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:title" content="{% block twitter_title %}{{ site_name }} · Financial Help Desk &amp; Fund Requisition System{% endblock %}">
+  <meta name="twitter:description" content="{% block twitter_description %}Submit activity budgets, route multi-stage approvals, issue disbursements, and verify audit-ready liquidations in one workspace.{% endblock %}">
+  <meta name="twitter:image" content="{{ og_image_url }}">
+  <meta name="twitter:image:alt" content="{{ site_name }} — {{ organization_name }} Fund Requisition Portal">
+  <link rel="stylesheet" href="{% static 'css/app.css' %}?v=4">
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+  <div id="nav-progress" class="nav-progress" aria-hidden="true"></div>
   {% block header %}
     <header class="topbar">
       <a class="brand" href="{% url 'dashboard' %}">
-        <img class="brand-logo" src="{% static 'images/organization-logo.png' %}" alt="">
+        <img class="brand-logo" src="{% static 'images/organization-logo.png' %}" alt="{{ organization_name }} emblem" width="30" height="36">
         <span class="brand-name">Finance<span>Desk</span></span>
       </a>
       {% if request.user.is_authenticated %}
-        <nav aria-label="Main navigation">
-          {% if not request.user.must_change_password %}
-            <a href="{% url 'dashboard' %}">Dashboard</a>
-            {% if show_approval_queue %}<a href="{% url 'approval-queue' %}">Approval queue</a>{% endif %}
-            {% if request.user.role == "INTERNAL_AUDIT" %}<a href="{% url 'internal-audit-report' %}">Audit reports</a>{% endif %}
-            {% if request.user.role == "ADMIN" or request.user.is_superuser %}
-              <a href="{% url 'user-enrollment' %}">User enrollment</a>
+        <button id="nav-toggle" class="nav-toggle" type="button" aria-expanded="false" aria-controls="topbar-collapse">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><line x1="4" y1="6" x2="20" y2="6"/><line x1="4" y1="12" x2="20" y2="12"/><line x1="4" y1="18" x2="20" y2="18"/></svg>
+          <span>Menu</span>
+        </button>
+        <div id="topbar-collapse" class="topbar-collapse">
+          <nav aria-label="Main navigation">
+            {% if not request.user.must_change_password %}
+              <a href="{% url 'dashboard' %}"{% if active_nav == 'dashboard' %} aria-current="page"{% endif %}>Dashboard</a>
+              {% if show_approval_queue %}<a href="{% url 'approval-queue' %}"{% if active_nav == 'approval-queue' %} aria-current="page"{% endif %}>Approval queue</a>{% endif %}
+              {% if request.user.role == "INTERNAL_AUDIT" %}<a href="{% url 'internal-audit-report' %}"{% if active_nav == 'internal-audit-report' %} aria-current="page"{% endif %}>Audit reports</a>{% endif %}
+              {% if request.user.role == "ADMIN" or request.user.is_superuser %}
+                <a href="{% url 'user-enrollment' %}"{% if active_nav == 'user-enrollment' %} aria-current="page"{% endif %}>User enrollment</a>
+              {% endif %}
+              <a href="{% url 'signature-settings' %}"{% if active_nav == 'signature-settings' %} aria-current="page"{% endif %}>My signature</a>
+              {% if request.user.role == "EMPLOYEE" or request.user.role == "ADMIN" or request.user.is_superuser %}
+                <a class="nav-cta" href="{% url 'requisition-create' %}"{% if active_nav == 'requisition-create' %} aria-current="page"{% endif %}>New requisition</a>
+              {% endif %}
             {% endif %}
-            <a href="{% url 'signature-settings' %}">My signature</a>
-            {% if request.user.role == "EMPLOYEE" or request.user.role == "ADMIN" or request.user.is_superuser %}
-              <a class="nav-cta" href="{% url 'requisition-create' %}">New request</a>
+          </nav>
+          <div class="user-menu">
+            <span class="user-menu-name" title="{{ request.user.get_full_name|default:request.user.username }}">{{ request.user.get_full_name|default:request.user.username }}</span>
+            {% if not request.user.must_change_password %}
+              <a class="user-menu-link" href="{% url 'password-change' %}"{% if active_nav == 'password-change' %} aria-current="page"{% endif %}>Password</a>
             {% endif %}
-          {% endif %}
-        </nav>
-        <div class="user-menu">
-          <span>{{ request.user.get_full_name|default:request.user.username }}</span>
-          <form method="post" action="{% url 'logout' %}">
-            {% csrf_token %}
-            <button class="link-button" type="submit">Sign out</button>
-          </form>
+            <form method="post" action="{% url 'logout' %}">
+              {% csrf_token %}
+              <button class="link-button" type="submit">Sign out</button>
+            </form>
+          </div>
         </div>
       {% endif %}
     </header>
   {% endblock %}
-  <main class="page">
-    <!-- Messages are rendered once here so every page can show workflow feedback. -->
+  <main id="main-content" class="page" tabindex="-1">
     {% if messages %}
-      <div class="messages" role="status">
+      <div class="messages" role="status" aria-live="polite">
         {% for message in messages %}
-          <p class="message {{ message.tags }}">{{ message }}</p>
+          <div class="message {{ message.tags }}">
+            <span>{{ message }}</span>
+            <button class="message-dismiss" type="button" aria-label="Dismiss notification">&times;</button>
+          </div>
         {% endfor %}
       </div>
     {% endif %}
     {% block content %}{% endblock %}
   </main>
-  <footer class="footer">Financial Help Desk &amp; Fund Requisition System</footer>
-  <script>
-    window.si = window.si || function () { (window.siq = window.siq || []).push(arguments); };
-  </script>
-  <script defer src="/_vercel/speed-insights/script.js"></script>
+  <footer class="footer">{{ organization_name }} &middot; Financial Help Desk &amp; Fund Requisition System</footer>
+  <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-dialog-title" aria-describedby="confirm-dialog-message">
+    <div class="confirm-dialog-header">
+      <h2 id="confirm-dialog-title">Confirm action</h2>
+      <button type="button" class="dialog-close" data-dialog-cancel aria-label="Close dialog">&times;</button>
+    </div>
+    <p id="confirm-dialog-message" class="confirm-dialog-body"></p>
+    <div class="confirm-dialog-actions">
+      <button type="button" class="button secondary" data-dialog-cancel>Cancel</button>
+      <button type="button" class="button primary" data-dialog-confirm>Confirm</button>
+    </div>
+  </dialog>
+  <script defer src="{% static 'js/app.js' %}?v=2"></script>
+  {% if enable_vercel_speed_insights %}
+    <script>
+      window.si = window.si || function () { (window.siq = window.siq || []).push(arguments); };
+    </script>
+    <script defer src="/_vercel/speed-insights/script.js"></script>
+  {% endif %}
   <script>
     window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
   </script>

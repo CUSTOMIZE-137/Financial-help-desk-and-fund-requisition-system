@@ -1,23 +1,29 @@
 {% extends "requisitions/base.html" %}
 {% load static %}
 {% block title %}Sign in · FinanceDesk{% endblock %}
+{% block meta_description %}Sign in to FinanceDesk to submit fund requisitions, review multi-stage approvals, record disbursements, and manage accountability reports.{% endblock %}
+{% block og_title %}Sign in · FinanceDesk{% endblock %}
+{% block twitter_title %}Sign in · FinanceDesk{% endblock %}
 {% block header %}{% endblock %}
 {% block content %}
-<!-- The form posts credentials with CSRF protection; the view reports invalid logins. -->
-<section class="auth-card">
+<section class="auth-card" aria-labelledby="login-heading">
   <div class="auth-brand">
-    <img src="{% static 'images/organization-logo.png' %}" alt="">
+    <img src="{% static 'images/organization-logo.png' %}" alt="{{ organization_name }} emblem" width="58" height="69">
     <span>Finance<span>Desk</span></span>
   </div>
-  <h1>Welcome back</h1>
+  <h1 id="login-heading">Welcome back</h1>
   <p class="muted">Sign in to manage requests, approvals, and accountability.</p>
   <form method="post">
     {% csrf_token %}
     <label for="username">Username</label>
-    <input id="username" name="username" autocomplete="username" required autofocus>
+    <input id="username" name="username" value="{{ submitted_username|default:'' }}" autocomplete="username" required autofocus>
     <label for="password">Password</label>
-    <input id="password" name="password" type="password" autocomplete="current-password" required>
-    <button class="button primary full" type="submit">Sign in</button>
+    <div class="password-input-wrap">
+      <input id="password" name="password" type="password" autocomplete="current-password" required>
+      <button class="password-toggle" type="button" data-toggle-password="password" aria-pressed="false" aria-label="Toggle password visibility">Show</button>
+    </div>
+    <button class="button primary full" type="submit" data-loading-text="Signing in...">Sign in</button>
   </form>
+  <p class="auth-help">Need access or forgot your password? Contact your FinanceDesk administrator to issue temporary credentials.</p>
 </section>
 {% endblock %}
